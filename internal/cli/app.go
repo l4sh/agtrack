@@ -135,9 +135,14 @@ func Run(argv []string, st Streams) (code int) {
 	}
 	c.S.Session = c.Session
 	c.S.Context = c.Context
+	// spec note's --quote is the selected text, not the relayed words.
+	quoteIsWords := strings.Join(res.Path, " ") != "spec note"
 	if by := strings.TrimSpace(strOr(res.Values["said_by"])); by != "" {
-		c.S.SaidBy, c.S.SaidQuote = by, strings.TrimSpace(strOr(res.Values["quote"]))
-	} else if _, declared := res.Values["said_by"]; declared && res.Given["quote"] {
+		c.S.SaidBy = by
+		if quoteIsWords {
+			c.S.SaidQuote = strings.TrimSpace(strOr(res.Values["quote"]))
+		}
+	} else if _, declared := res.Values["said_by"]; declared && quoteIsWords && res.Given["quote"] {
 		return reportError(st, format, errs.Usage("--quote goes with --said-by NAME (who said it)"), p, argv, c.DBPath)
 	}
 	c.S.CwdRepo = cwdRepoProbe

@@ -97,7 +97,8 @@ func (s *Store) SpecOfNote(noteID int64) (specID int64, err error) {
 
 func approvalRow(a *row.Row) *row.Row {
 	return row.Of("id", a.Int("id"), "by", a.Get("actor"), "at", a.Str("created_at"), "revision", a.Get("revision"), "note", nullable(a.Str("body")),
-		"version_id", a.Get("version_id"), "uncommitted", a.Int("version_uncommitted") == 1)
+		"version_id", a.Get("version_id"), "uncommitted", a.Int("version_uncommitted") == 1,
+		"said_by", nullable(a.Str("said_by")), "said_quote", nullable(a.Str("said_quote")))
 }
 
 func buildNoteRow(n *row.Row) *row.Row {
@@ -172,8 +173,10 @@ func (s *Store) SpecApprove(specID int64, note string, buildNotes []string) (app
 		s.release(sp)
 		now := refs.NowISO()
 		body := strings.TrimSpace(note)
-		id := s.insert("INSERT INTO notes (uid, target_type, target_id, body, actor, created_at, kind, version_id, released_at) VALUES (?,?,?,?,?,?,?,?,?)",
-			NewUID(), "spec", specID, body, nullable(s.Actor), now, "approval", head.Int("id"), now)
+		// A relayed approval (--said-by) is the human's decision written
+		// down by an agent; it is stored and shown as relayed, never as a click.
+		id := s.insert("INSERT INTO notes (uid, target_type, target_id, body, actor, created_at, kind, version_id, released_at, said_by, said_quote) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+			NewUID(), "spec", specID, body, nullable(s.Actor), now, "approval", head.Int("id"), now, nullable(s.SaidBy), nullable(s.SaidQuote))
 		for _, bn := range buildNotes {
 			if bn = strings.TrimSpace(bn); bn == "" {
 				continue
@@ -184,6 +187,9 @@ func (s *Store) SpecApprove(specID int64, note string, buildNotes []string) (app
 			buildNoteRows = append(buildNoteRows, buildNoteRow(s.one("SELECT * FROM notes WHERE id = ?", bid)))
 		}
 		detail := fmt.Sprintf("revision %d", head.Int("n"))
+		if s.SaidBy != "" {
+			detail += fmt.Sprintf(" (relayed: %s said so)", s.SaidBy)
+		}
 		if body != "" {
 			detail += "; " + firstLine(body)
 		}

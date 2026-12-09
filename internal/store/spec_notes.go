@@ -385,10 +385,10 @@ func (s *Store) specAddNote(sp *row.Row, in SpecNoteInput) (*row.Row, string, *F
 		released = now
 	}
 	head := s.headVersion(sp)
-	id := s.insert(`INSERT INTO notes (uid, target_type, target_id, body, actor, created_at, kind, parent_id, quote, quote_prefix, quote_suffix, quote_ok, version_id, released_at, scope, span_anchor_id)
- VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	id := s.insert(`INSERT INTO notes (uid, target_type, target_id, body, actor, created_at, kind, parent_id, quote, quote_prefix, quote_suffix, quote_ok, version_id, released_at, scope, span_anchor_id, said_by)
+ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		NewUID(), targetType, targetID, body, nullable(s.Actor), now, kind, nullableID(in.ParentID),
-		nullable(quote), nullable(in.Prefix), nullable(in.Suffix), quoteOK, head.Int("id"), released, nullable(scope), span)
+		nullable(quote), nullable(in.Prefix), nullable(in.Suffix), quoteOK, head.Int("id"), released, nullable(scope), span, nullable(s.SaidBy))
 	detail := firstLine(body)
 	if sectionLabel != "" {
 		detail = sectionLabel + ": " + detail

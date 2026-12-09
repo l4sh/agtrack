@@ -85,6 +85,7 @@ func specTree() *argp.Command {
 				Args: []argp.Arg{{Name: "section", Help: "spec#section, spec#first..last, or spec for the whole spec (with --reply: the first word of the body)"}, {Name: "body", NArgs: "*"}},
 				Flags: []argp.Flag{{Long: "--kind", Choices: store.SpecNoteKinds, Help: "note (default), question, decision, blocker, handoff, build-note"},
 					{Long: "--subtree", Kind: argp.Bool, Help: "the comment covers the section and every section under it"},
+					{Long: "--said-by", Metavar: "NAME", Help: "relay a comment a human made in chat: who made it (the body is their words)"},
 					{Long: "--quote", Help: "the exact text the note is about"}, {Long: "--prefix", Help: "text just before the quote"},
 					{Long: "--suffix", Help: "text just after the quote"}, {Long: "--reply", Kind: argp.Int, Metavar: "ID", Help: "reply to a note"}}},
 			{Name: "notes", Help: "comments on a spec or a section", Run: Handler(specNotes),
@@ -111,8 +112,10 @@ func specTree() *argp.Command {
 				Args: []argp.Arg{{Name: "spec"}}, Flags: []argp.Flag{{Long: "--keep", Kind: argp.PositiveInt, Default: 20, Metavar: "N"}}},
 			{Name: "render", Help: "the full document model as JSON (the viewer's API object)", Run: Handler(specRender), Args: []argp.Arg{{Name: "spec"}}},
 			{Name: "approve", Help: "approve the head revision (releases pending comments)", Run: Handler(specApprove),
-				Args:  []argp.Arg{{Name: "spec"}},
-				Flags: []argp.Flag{{Long: "--note", Help: "approval note"}, {Long: "--build-note", Kind: argp.Append, Metavar: "TEXT", Help: "guidance for the build; repeatable"}}},
+				Args: []argp.Arg{{Name: "spec"}},
+				Flags: []argp.Flag{{Long: "--note", Help: "approval note"}, {Long: "--build-note", Kind: argp.Append, Metavar: "TEXT", Help: "guidance for the build; repeatable"},
+					{Long: "--said-by", Metavar: "NAME", Help: "record an approval the human gave in chat (shown as relayed, never as a click)"},
+					{Long: "--quote", Metavar: "TEXT", Help: "with --said-by: their exact words"}}},
 			{Name: "release", Help: "send accumulated comments to waiting agents (manual mode)", Run: Handler(specRelease), Args: []argp.Arg{{Name: "spec"}}},
 			{Name: "build-note", Help: "guidance for the build that is not part of the spec", Run: Handler(specBuildNote),
 				Args: []argp.Arg{{Name: "spec"}, {Name: "body", NArgs: "+"}}},
@@ -827,6 +830,7 @@ func specShowSpec(c *Ctx, sr store.SpecRef) error {
 	if a != nil {
 		obj.Set("approved", a.Get("revision"))
 		obj.Set("approval_stale", stale)
+		obj.Set("approval", a)
 	}
 	status := obj.Str("status")
 	if succ, ok := obj.Get("superseded_by").(string); ok {
@@ -841,6 +845,9 @@ func specShowSpec(c *Ctx, sr store.SpecRef) error {
 		{Label: "sections", Value: obj.Int("sections")}, {Label: "open notes", Value: open}}
 	if a != nil {
 		txt := fmt.Sprintf("v%v by %v", a.Get("revision"), strOr(a.Get("by")))
+		if who := strOr(a.Get("said_by")); who != "" {
+			txt = fmt.Sprintf("v%v by %s (relayed by %v)", a.Get("revision"), who, strOr(a.Get("by")))
+		}
 		if a.Get("uncommitted") == true {
 			txt += " (uncommitted)"
 		}

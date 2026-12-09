@@ -562,9 +562,12 @@ function renderHeader(doc) {
     const a = spec.approval;
     const stale = !!spec.approval_stale;
     ap.classList.add(stale ? "chip-amber" : "chip-emerald");
-    ap.appendChild(document.createTextNode(stale ? `approved r${a.revision} — stale` : `approved r${a.revision}`));
+    const relayed = a.said_by ? " (relayed)" : "";
+    ap.appendChild(document.createTextNode((stale ? `approved r${a.revision} — stale` : `approved r${a.revision}`) + relayed));
     ap.title =
-      `Approved by ${a.by} · ${formatTime(a.at)}` +
+      (a.said_by ? `Approved by ${a.said_by} in chat, relayed by ${a.by}` : `Approved by ${a.by}`) +
+      ` · ${formatTime(a.at)}` +
+      (a.said_quote ? `\n“${a.said_quote}”` : "") +
       (a.note ? `\n“${a.note}”` : "") +
       (stale ? `\nThe spec changed since (now r${spec.revision}).` : "");
   } else {

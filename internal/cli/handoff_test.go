@@ -110,3 +110,19 @@ func TestDoneResolvesAgentHandoffs(t *testing.T) {
 		t.Errorf("--close handoff resolved by its own close: %v", n)
 	}
 }
+
+// Section 10: an approval given in chat is recorded as relayed.
+func TestRelayedSpecApproval(t *testing.T) {
+	e := newSpecEnv(t)
+	e.actor = "bot"
+	e.ok("spec", "add", e.file)
+	e.ok("spec", "note", "auth#tokens", "--said-by", "dana", "rename this section")
+	e.ok("spec", "approve", "auth", "--said-by", "dana", "--quote", "looks good, build it")
+	a := obj(obj(e.json("spec", "show", "auth"))["approval"])
+	if a["said_by"] != "dana" || a["said_quote"] != "looks good, build it" || a["by"] != "bot" {
+		t.Errorf("approval: %v", a)
+	}
+	if out := e.ok("spec", "show", "auth"); !strings.Contains(out, "by dana (relayed by bot)") {
+		t.Errorf("status:\n%s", out)
+	}
+}
