@@ -135,6 +135,7 @@ func Run(argv []string, st Streams) (code int) {
 	}
 	c.S.Session = c.Session
 	c.S.Context = c.Context
+	c.S.CwdRepo = cwdRepoProbe
 	if err := applyRelay(c, res); err != nil {
 		return reportError(st, format, err, p, argv, c.DBPath)
 	}

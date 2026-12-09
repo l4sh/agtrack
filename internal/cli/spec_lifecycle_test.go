@@ -417,3 +417,33 @@ func TestSyncOfCommittedBytesClearsUncommitted(t *testing.T) {
 	e.ok("spec", "sync", "auth")
 	e.ok("spec", "approve", "auth")
 }
+
+// Review: forced export replaces a symlink instead of writing through it; a
+// stored->file move outside --repo-root creates nothing; a spec file that
+// resolves outside its checkout is never pinned into.
+func TestSpecFileWritesStayPut(t *testing.T) {
+	e := newSpecEnv(t)
+	e.ok("spec", "add", e.file)
+	victim := filepath.Join(t.TempDir(), "victim.txt")
+	if err := os.WriteFile(victim, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "out.md")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Fatal(err)
+	}
+	e.ok("spec", "export", "auth", "-o", link, "--force")
+	if b, _ := os.ReadFile(victim); string(b) != "keep me" {
+		t.Errorf("export wrote through the symlink: %q", b)
+	}
+	if fi, _ := os.Lstat(link); fi.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("the symlink was not replaced")
+	}
+
+	e.ok("spec", "add", "--stored", "draft", "-p", "orbiter", "--title", "Draft")
+	outside := filepath.Join(t.TempDir(), "sub", "draft.md")
+	e.fails(1, "spec", "mv", "draft", outside, "--repo-root", e.repo)
+	if _, err := os.Stat(outside); err == nil {
+		t.Errorf("a refused move left %s behind", outside)
+	}
+}

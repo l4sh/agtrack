@@ -9,6 +9,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -460,11 +461,21 @@ func (s *Store) specFile(sp *row.Row, repoRoot string) (root, path string) {
 	if repoRoot != "" && s.sameRepo(sp, repoRoot) {
 		p := filepath.Join(repoRoot, filepath.FromSlash(rel))
 		if _, err := os.Stat(p); err == nil {
-			return repoRoot, p
+			return repoRoot, confined(repoRoot, p)
 		}
 	}
 	root = sp.Str("repo_root")
-	return root, filepath.Join(root, filepath.FromSlash(rel))
+	return root, confined(root, filepath.Join(root, filepath.FromSlash(rel)))
+}
+
+// confined refuses a spec file whose real location (symlinks resolved)
+// leaves its checkout: pin write-back must never edit a file elsewhere.
+func confined(root, path string) string {
+	rr, rp := realPath(root), realPath(path)
+	if r, err := filepath.Rel(rr, rp); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		fail(errs.New("%s resolves to %s, outside its checkout %s; move the file into the checkout (spec mv)", path, rp, rr))
+	}
+	return path
 }
 
 // SpecFileRoot is the checkout a spec's file is read from and pinned in when
@@ -517,16 +528,23 @@ func committedBlob(root, rel string) ([]byte, bool) {
 }
 
 func readFile(path string) []byte {
-	if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
-		checkSpecSize(int(fi.Size()), path)
-	}
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			fail(errs.NotFound("file", path, "file not found: %s", path))
 		}
 		fail(errs.New("cannot read %s: %v", path, err))
 	}
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil && !fi.Mode().IsRegular() {
+		fail(errs.New("%s is not a regular file", path))
+	}
+	// Read at most one byte past the cap, whatever the file claims to be.
+	b, err := io.ReadAll(io.LimitReader(f, MaxSpecBytes+1))
+	if err != nil {
+		fail(errs.New("cannot read %s: %v", path, err))
+	}
+	checkSpecSize(len(b), path)
 	return b
 }
 

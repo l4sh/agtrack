@@ -149,13 +149,21 @@ func (s *Store) SpecMove(specID int64, in SpecMoveInput) (out *row.Row, err erro
 		abs = a
 		if s.isStored(sp) {
 			// stored -> file: write the export, never over an existing file
-			// unless forced.
+			// unless forced, and only after the destination is known to be
+			// under --repo-root (nothing is created for a refused move).
 			_, _, body, e := s.SpecExport(specID, 0, true)
 			if e != nil {
 				fail(e)
 			}
-			if _, e := os.Stat(abs); e == nil && !in.Force {
+			if _, e := os.Lstat(abs); e == nil && !in.Force {
 				fail(errs.Conflict("%s already exists; pass --force to overwrite it", abs))
+			}
+			if in.RepoRoot != "" {
+				root := realPath(in.RepoRoot)
+				dest := filepath.Join(realPath(nearestDir(filepath.Dir(abs))), relBelow(nearestDir(filepath.Dir(abs)), abs))
+				if r, e := filepath.Rel(root, dest); e != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+					fail(errs.New("%s is not under --repo-root %s", abs, root))
+				}
 			}
 			if e := os.MkdirAll(filepath.Dir(abs), 0o755); e != nil {
 				fail(errs.New("cannot create %s: %v", filepath.Dir(abs), e))
@@ -221,24 +229,55 @@ func (s *Store) SpecMove(specID int64, in SpecMoveInput) (out *row.Row, err erro
 
 // writeNew writes a file, refusing to replace one unless force.
 func writeNew(path string, data []byte, force bool) error {
-	if force {
-		if err := os.WriteFile(path, data, 0o644); err != nil {
+	return WriteFileNew(path, data, force)
+}
+
+// WriteFileNew writes data to path. Without force an existing entry (file or
+// symlink) is refused; with force the entry is replaced atomically by a
+// rename, so a symlink at path is replaced itself and its target is never
+// written through.
+func WriteFileNew(path string, data []byte, force bool) error {
+	if !force {
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				return errs.Conflict("%s already exists; pass --force to overwrite it", path)
+			}
 			return errs.New("cannot write %s: %v", path, err)
 		}
-		return nil
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return errs.Conflict("%s already exists; pass --force to overwrite it", path)
+		if _, err := f.Write(data); err != nil {
+			f.Close()
+			os.Remove(path)
+			return errs.New("cannot write %s: %v", path, err)
 		}
+		return f.Close()
+	}
+	if fi, err := os.Lstat(path); err == nil && fi.IsDir() {
+		return errs.Conflict("%s is a directory", path)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".agtrack-*.tmp")
+	if err != nil {
 		return errs.New("cannot write %s: %v", path, err)
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
 		return errs.New("cannot write %s: %v", path, err)
 	}
-	return f.Close()
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return errs.New("cannot write %s: %v", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return errs.New("cannot write %s: %v", path, err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		os.Remove(tmp.Name())
+		return errs.New("cannot write %s: %v", path, err)
+	}
+	return nil
 }
 
 // specLocation is where a spec lives, for messages: its file, or "stored".
@@ -383,4 +422,25 @@ func (s *Store) SpecsMissingFile(project *row.Row, context string, allContexts b
 		out = append(out, row.Of("slug", sp.Str("slug"), "ref", s.specRef(sp), "path", path, "repo_root", sp.Str("repo_root")))
 	}
 	return out, nil
+}
+
+// nearestDir is the closest existing ancestor directory of dir.
+func nearestDir(dir string) string {
+	for d := dir; ; d = filepath.Dir(d) {
+		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
+			return d
+		}
+		if filepath.Dir(d) == d {
+			return d
+		}
+	}
+}
+
+// relBelow is path relative to its ancestor base.
+func relBelow(base, path string) string {
+	r, err := filepath.Rel(base, path)
+	if err != nil {
+		return path
+	}
+	return r
 }

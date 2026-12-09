@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1526,27 +1525,10 @@ func specExport(c *Ctx) error {
 		row.Of("spec", slug, "revision", n, "file", path, "bytes", int64(len(body)), "pins", !c.Bool("no_pins")))
 }
 
-// writeFileNew writes data to path, refusing an existing file unless force.
+// writeFileNew writes data to path, refusing an existing file unless force
+// (then replaced atomically, never written through a symlink).
 func writeFileNew(path string, data []byte, force bool) error {
-	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
-	if force {
-		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-	}
-	f, err := os.OpenFile(path, flags, 0o644)
-	if err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return errs.Conflict("%s already exists; pass --force to overwrite it", path)
-		}
-		return errs.New("cannot write %s: %v", path, err)
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return errs.New("cannot write %s: %v", path, err)
-	}
-	if err := f.Close(); err != nil {
-		return errs.New("cannot write %s: %v", path, err)
-	}
-	return nil
+	return store.WriteFileNew(path, data, force)
 }
 
 func specMv(c *Ctx) error {
