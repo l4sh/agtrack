@@ -135,17 +135,9 @@ func Run(argv []string, st Streams) (code int) {
 	}
 	c.S.Session = c.Session
 	c.S.Context = c.Context
-	// spec note's --quote is the selected text, not the relayed words.
-	quoteIsWords := strings.Join(res.Path, " ") != "spec note"
-	if by := strings.TrimSpace(strOr(res.Values["said_by"])); by != "" {
-		c.S.SaidBy = by
-		if quoteIsWords {
-			c.S.SaidQuote = strings.TrimSpace(strOr(res.Values["quote"]))
-		}
-	} else if _, declared := res.Values["said_by"]; declared && quoteIsWords && res.Given["quote"] {
-		return reportError(st, format, errs.Usage("--quote goes with --said-by NAME (who said it)"), p, argv, c.DBPath)
+	if err := applyRelay(c, res); err != nil {
+		return reportError(st, format, err, p, argv, c.DBPath)
 	}
-	c.S.CwdRepo = cwdRepoProbe
 	if c.idemKey != "" {
 		c.idemSHA = requestSHA(res.Path, res.Values, c.Actor, c.Context)
 		rc, hit, err := c.S.CheckReceipt(c.idemKey, c.idemSHA)
@@ -404,4 +396,21 @@ func (c *Ctx) flushNotices(created bool) {
 	if source, path := c.S.PinUsed(); created && (source == store.SourceSessionPin || source == store.SourceActorPin) {
 		fmt.Fprintf(c.Err, "→ filed in %s (%s)\n", path, strings.ReplaceAll(source, "-", " "))
 	}
+}
+
+// applyRelay copies --said-by/--quote onto the store, so every note and
+// event this invocation writes is marked as relaying a human's words. Run
+// and the in-process runner (batch, the browse app) share it.
+func applyRelay(c *Ctx, res *argp.Result) error {
+	// spec note's --quote is the selected text, not the relayed words.
+	quoteIsWords := strings.Join(res.Path, " ") != "spec note"
+	if by := strings.TrimSpace(strOr(res.Values["said_by"])); by != "" {
+		c.S.SaidBy = by
+		if quoteIsWords {
+			c.S.SaidQuote = strings.TrimSpace(strOr(res.Values["quote"]))
+		}
+	} else if _, declared := res.Values["said_by"]; declared && quoteIsWords && res.Given["quote"] {
+		return errs.Usage("--quote goes with --said-by NAME (who said it)")
+	}
+	return nil
 }

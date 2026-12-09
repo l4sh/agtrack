@@ -201,3 +201,21 @@ func ageSince(now time.Time, iso string) string {
 	}
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
+
+// ReleaseStaleClaim drops a claim only if it is still held by holder and its
+// holder has been quiet since before cutoff, checked inside the write
+// transaction: a claim renewed or taken over after a scan is left alone.
+func (s *Store) ReleaseStaleClaim(taskID int64, holder string, cutoff time.Time) (released bool, err error) {
+	defer guard(&err)
+	s.tx(func() {
+		t := s.one(`SELECT id, project_id FROM tasks WHERE id = ? AND claimed_by = ?
+			AND COALESCE(claim_last_seen, claimed_at) < ?`, taskID, holder, refs.ToUTCISO(cutoff))
+		if t == nil {
+			return
+		}
+		s.exec("UPDATE tasks SET claimed_by = NULL, claimed_at = NULL, claim_expires_at = NULL, claim_session = NULL, claim_last_seen = NULL WHERE id = ?", taskID)
+		s.event("task", taskID, "release", "stale claim of "+holder+" released by doctor --fix", taskID, t.Int("project_id"), "")
+		released = true
+	})
+	return released, nil
+}

@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/l4sh/agtrack/internal/errs"
 	"github.com/l4sh/agtrack/internal/refs"
@@ -215,7 +216,7 @@ func cmdDoctor(c *Ctx) error {
 	}
 
 	if c.Bool("fix") {
-		return doctorFix(c, findings, about)
+		return doctorFix(c, findings, about, refs.Now().Add(-quiet))
 	}
 	if err := c.emit(findings, "finding", len(findings)); err != nil {
 		return err
@@ -243,7 +244,7 @@ var fixable = map[string]bool{"finished_parent_open": true, "unacked_handoff": t
 
 // doctorFix runs (with --yes) or lists the suggested command of each fixable
 // finding, through the same CLI entry point a human would use.
-func doctorFix(c *Ctx, findings []*row.Row, about map[*row.Row]string) error {
+func doctorFix(c *Ctx, findings []*row.Row, about map[*row.Row]string, cutoff time.Time) error {
 	kinds := map[string]bool{}
 	for _, k := range strings.Split(c.Str("kind"), ",") {
 		if k = strings.TrimSpace(k); k != "" {
@@ -280,19 +281,8 @@ func doctorFix(c *Ctx, findings []*row.Row, about map[*row.Row]string) error {
 		cmd := f.Str("suggested")
 		r := row.Of("type", f.Str("type"), "task", f.Get("task"), "command", cmd, "applied", false)
 		if c.Bool("yes") {
-			argv := append([]string{"-q"}, strings.Fields(strings.TrimPrefix(cmd, "agtrack "))...)
-			if c.DBPath != "" {
-				argv = append([]string{"--db", c.DBPath}, argv...)
-			}
-			if c.Actor != "" {
-				argv = append([]string{"--actor", c.Actor}, argv...)
-			}
-			if c.Session != "" {
-				argv = append([]string{"--session", c.Session}, argv...)
-			}
-			var out, errb strings.Builder
-			if code := Run(argv, Streams{Out: &out, Err: &errb}); code != 0 {
-				r.Set("error", strings.TrimSpace(errb.String()))
+			if err := applyFix(c, f, about[f], cutoff); err != nil {
+				r.Set("error", err.Error())
 			} else {
 				r.Set("applied", true)
 			}
@@ -320,4 +310,26 @@ func doctorFix(c *Ctx, findings []*row.Row, about map[*row.Row]string) error {
 		c.println("(dry run; pass --yes to apply)")
 	}
 	return nil
+}
+
+// applyFix runs a finding's suggested command in this process, on this
+// invocation's own connection (so a fix inside `batch` stays in the batch's
+// database and transaction). A stale claim is released only if it is still
+// the same holder's and still quiet.
+func applyFix(c *Ctx, f *row.Row, holder string, cutoff time.Time) error {
+	if f.Str("type") == "stale_claim" {
+		id, _ := f.Get("task").(int64)
+		ok, err := c.S.ReleaseStaleClaim(id, holder, cutoff)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errs.Conflict("#%d's claim changed since the scan; left alone", id)
+		}
+		return nil
+	}
+	r := &inproc{db: c.S.DB, actor: c.S.Actor, session: c.Session, context: c.Context,
+		cwdRepo: c.S.CwdRepo, pre: []string{"--format=json"}}
+	_, err := r.run(nil, strings.Fields(strings.TrimPrefix(f.Str("suggested"), "agtrack "))...)
+	return err
 }

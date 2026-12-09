@@ -105,3 +105,40 @@ func TestMissingPRSkipsCommitOnBaseBranch(t *testing.T) {
 		t.Errorf("merged commit still reported: %v", got)
 	}
 }
+
+// Review: doctor --fix inside batch writes to the batch's database (the env's
+// --db, not the default) and relayed words survive batch.
+func TestBatchDoctorFixAndRelay(t *testing.T) {
+	e := continuityEnv(t)
+	t.Setenv("AGTRACK_DB", t.TempDir()+"/default.db") // must stay untouched
+	e.ok("task", "add", "finished", "--step", "s")
+	e.ok("sub", "done", "1.1")
+	lines, stderr, code := e.batch([]string{
+		`{"argv":["doctor","--fix","--kind","finished_parent_open","--yes"]}`,
+		`{"argv":["task","note","1","--said-by","dana","--quote","ship it","relayed"]}`,
+	})
+	if code != 0 {
+		t.Fatalf("batch exit %d: %s %v", code, stderr, lines)
+	}
+	if got := obj(e.json("task", "show", "1"))["status"]; got != "done" {
+		t.Errorf("fix did not land in the batch's database: %v", got)
+	}
+	n := e.json("task", "notes", "1").([]any)
+	if last := obj(n[len(n)-1]); last["said_by"] != "dana" || last["said_quote"] != "ship it" {
+		t.Errorf("relay dropped in batch: %v", last)
+	}
+}
+
+// Review: stale_claim is released by --fix, and only while still stale.
+func TestDoctorFixStaleClaim(t *testing.T) {
+	e := continuityEnv(t)
+	e.ok("task", "add", "a")
+	e.ok("--actor", "other", "task", "claim", "1", "--ttl", "8h")
+	e.sql(`UPDATE tasks SET claim_last_seen = '2020-01-01T00:00:00Z', claimed_at = '2020-01-01T00:00:00Z' WHERE id = 1`)
+	if out := e.ok("doctor", "--fix", "--kind", "stale_claim", "--yes"); !strings.Contains(out, "ran: agtrack task release 1") {
+		t.Errorf("stale claim not released:\n%s", out)
+	}
+	if got := obj(e.json("task", "show", "1"))["claimed_by"]; got != nil {
+		t.Errorf("claim still held by %v", got)
+	}
+}
