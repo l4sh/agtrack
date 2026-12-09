@@ -59,6 +59,9 @@ type Flag struct {
 	Default any
 	Metavar string // default: upper-cased Dest ("STATUS"); {a,b} when Choices is set
 	Help    string
+	// Hidden flags still parse but are left out of usage, help and Describe
+	// (a flag kept only so old scripts keep working).
+	Hidden bool
 }
 
 // Arg is a positional argument.
