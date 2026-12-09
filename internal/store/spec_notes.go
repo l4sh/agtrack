@@ -274,6 +274,12 @@ func (s *Store) SpecAddNote(specID int64, in SpecNoteInput) (note *row.Row, pinn
 		var pr *pinResult
 		s.tx(func() {
 			sp := s.specByID(specID)
+			// Everything that can refuse the comment is checked before the
+			// first pin is minted or written (a retired spec, an empty body).
+			s.refuseRetired(sp)
+			if strings.TrimSpace(in.Body) == "" {
+				fail(errs.New("a note needs a body"))
+			}
 			head, sec := s.oneSection(sp, in.Span)
 			_, first := s.oneSection(sp, in.Section)
 			rangeOrder(in, first, sec)

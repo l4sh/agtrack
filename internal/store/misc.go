@@ -201,6 +201,15 @@ func (s *Store) addNote(in NewNote) *row.Row {
 	}
 	var id int64
 	s.tx(func() {
+		// A reply (or any note) on a retired spec is refused like spec note.
+		switch in.TargetType {
+		case "spec":
+			s.refuseRetired(s.specByID(in.TargetID))
+		case "spec_anchor":
+			if a := s.one("SELECT spec_id FROM spec_anchors WHERE id = ?", in.TargetID); a != nil {
+				s.refuseRetired(s.specByID(a.Int("spec_id")))
+			}
+		}
 		id = s.insertNote(in.TargetType, in.TargetID, body, in.At, in.Kind, in.ParentID)
 		if in.Quote != "" || in.VersionID != 0 {
 			s.exec("UPDATE notes SET quote = ?, quote_prefix = ?, quote_suffix = ?, quote_ok = ?, version_id = ? WHERE id = ?",

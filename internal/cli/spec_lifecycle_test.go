@@ -382,3 +382,38 @@ func TestSpecLinkAtRevisionFromBranch(t *testing.T) {
 	}
 	e.fails(2, "spec", "link", "auth@2#tokens__expiry", "1", "--rev", "3")
 }
+
+// Review: a refused write to a retired spec leaves no trace — no pin, no
+// revision, no reply; and a sync of committed bytes clears uncommitted.
+func TestRetiredSpecRefusalsWriteNothing(t *testing.T) {
+	e := newSpecEnv(t)
+	e.ok("spec", "add", e.file)
+	note := strings.TrimSpace(e.ok("-q", "spec", "note", "auth#overview", "first"))
+	e.commit()
+	before := e.read()
+	rev := obj(e.json("spec", "show", "auth"))["revision"]
+	e.ok("spec", "retire", "auth")
+	e.fails(4, "spec", "note", "auth#tokens..sessions", "x")
+	if e.read() != before {
+		t.Errorf("a refused range comment changed the file:\n%s", e.read())
+	}
+	if got := obj(e.json("spec", "show", "auth"))["revision"]; got != rev {
+		t.Errorf("a refused range comment published a revision: %v -> %v", rev, got)
+	}
+	e.fails(4, "note", "reply", note, "a reply on a retired spec")
+}
+
+func TestSyncOfCommittedBytesClearsUncommitted(t *testing.T) {
+	e := newSpecEnv(t)
+	e.ok("spec", "add", e.file)
+	src := e.read()
+	if err := os.WriteFile(e.file, []byte(src+"\n## Extra\n\nmore\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.ok("spec", "sync", "auth")
+	e.ok("config", "set", "spec.require_commit", "true")
+	e.fails(4, "spec", "approve", "auth")
+	e.commit()
+	e.ok("spec", "sync", "auth")
+	e.ok("spec", "approve", "auth")
+}

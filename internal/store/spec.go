@@ -968,6 +968,16 @@ func (s *Store) SyncSpec(specID int64, in SpecSyncInput) (res *ImportResult, err
 	res = &ImportResult{File: rel, SHA: spec.SHA(src), Path: path, Root: root}
 	if head != nil && res.SHA == head.Str("sha256") {
 		res.Base, res.BaseSHA, res.Version = head.Int("n"), head.Str("sha256"), head.Int("n")
+		// The imported bytes were committed since: record that provenance,
+		// so the revision is no longer uncommitted (spec.require_commit).
+		if head.Int("uncommitted") == 1 && !in.DryRun {
+			if dirty, meta := gitState(root, rel); !dirty && meta.commit != "" {
+				s.tx(func() {
+					s.exec("UPDATE spec_versions SET uncommitted = 0, git_commit = ?, git_blob = ?, git_branch = COALESCE(?, git_branch) WHERE id = ?",
+						meta.commit, nullable(meta.blob), nullable(meta.branch), head.Int("id"))
+				})
+			}
+		}
 		res.Spec = s.specInfo(sp)
 		return res, nil
 	}
@@ -1022,6 +1032,8 @@ func (s *Store) importRevision(sp *row.Row, in SpecSyncInput, src []byte, meta g
 		if fmt.Sprint(cur.Get("head_version_id")) != fmt.Sprint(baseID) {
 			fail(errs.Conflict("spec %s was published by someone else meanwhile; re-run sync", sp.Str("slug")))
 		}
+		// ... and that nobody retired the spec meanwhile.
+		s.refuseRetired(s.specByID(specID))
 		p = s.planImport(sp, head, doc)
 		res.Lines, res.Counts, res.HeldOrphans, res.Weak = p.lines, p.counts, p.held, p.weak
 		if in.DryRun || (in.Strict && (len(p.orphaned) > 0 || p.weak > 0)) {
