@@ -159,7 +159,7 @@ func TestMigratesV3ToV4WithBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if v, _ := d.UserVersion(); v != SchemaVersion || SchemaVersion != 4 {
+	if v, _ := d.UserVersion(); v != SchemaVersion || SchemaVersion != 5 {
 		t.Fatalf("version %d, SchemaVersion %d", v, SchemaVersion)
 	}
 	if _, err := os.Stat(path + ".v3.bak"); err != nil {
@@ -176,6 +176,79 @@ func TestMigratesV3ToV4WithBackup(t *testing.T) {
 		"SELECT * FROM task_evidence", "SELECT * FROM checkpoints", "SELECT * FROM actors",
 		"SELECT * FROM actor_aliases", "SELECT * FROM rules", "SELECT * FROM rule_events",
 		"SELECT * FROM lessons", "SELECT * FROM lesson_triggers", "SELECT * FROM lessons_fts",
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Errorf("%s: %v", q, err)
+		}
+	}
+}
+
+func TestMigratesV4ToV5WithBackfill(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v4.db")
+	raw, err := sql.Open("sqlite", DSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := append(append(append([]string{}, schemaV2...), migration3...), migration4...)
+	for _, s := range stmts {
+		if _, err := raw.Exec(s); err != nil {
+			t.Fatalf("%s: %v", firstLine(s), err)
+		}
+	}
+	for _, s := range []string{
+		`INSERT INTO contexts (id, name, created_at, updated_at) VALUES (1, 'w', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO projects (id, context_id, name, created_at, updated_at) VALUES (1, 1, 'p', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO tasks (id, project_id, title, created_at, updated_at) VALUES (1, 1, 't', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO artifacts (task_id, kind, value, created_at) VALUES (1, 'branch', 'feat/x', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO task_evidence (task_id, kind, value, created_at) VALUES (1, 'commit', 'abc', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO notes (id, target_type, target_id, body, created_at, quote) VALUES (1, 'spec_anchor', 1, 'q', '2026-01-01T00:00:00Z', 'some words')`,
+		`INSERT INTO notes (id, target_type, target_id, body, created_at) VALUES (2, 'spec_anchor', 1, 's', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO notes (id, target_type, target_id, body, created_at) VALUES (3, 'spec', 1, 'w', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO notes (id, target_type, target_id, body, created_at) VALUES (4, 'task', 1, 'n', '2026-01-01T00:00:00Z')`,
+		"PRAGMA user_version = 4",
+	} {
+		if _, err := raw.Exec(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	raw.Close()
+
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if v, _ := d.UserVersion(); v != 5 {
+		t.Fatalf("version %d", v)
+	}
+	if _, err := os.Stat(path + ".v4.bak"); err != nil {
+		t.Errorf("no v4 backup: %v", err)
+	}
+	want := map[int]string{1: "quote", 2: "section", 3: "spec", 4: ""}
+	for id, scope := range want {
+		var got sql.NullString
+		if err := d.QueryRow("SELECT scope FROM notes WHERE id = ?", id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got.String != scope {
+			t.Errorf("note %d scope %q, want %q", id, got.String, scope)
+		}
+	}
+	var n int
+	if err := d.QueryRow("SELECT COUNT(*) FROM artifacts").Scan(&n); err != nil || n != 1 {
+		t.Errorf("artifacts kept: %d (%v)", n, err)
+	}
+	if _, err := d.Exec(`INSERT INTO artifacts (task_id, kind, value, created_at) VALUES (1, 'no-pr', 'merged locally', '2026-01-02T00:00:00Z')`); err != nil {
+		t.Errorf("no-pr artifact: %v", err)
+	}
+	if _, err := d.Exec(`INSERT INTO task_evidence (task_id, kind, value, created_at) VALUES (1, 'merged', 'abc', '2026-01-02T00:00:00Z')`); err != nil {
+		t.Errorf("merged evidence: %v", err)
+	}
+	for _, q := range []string{
+		"SELECT storage FROM specs",
+		"SELECT uncommitted, git_branch FROM spec_versions",
+		"SELECT scope, span_anchor_id, said_by, said_quote FROM notes",
+		"SELECT said_by FROM events",
 	} {
 		if _, err := d.Exec(q); err != nil {
 			t.Errorf("%s: %v", q, err)

@@ -270,7 +270,10 @@ func (d *DB) migrate() error {
 		if version < 3 {
 			stmts = append(stmts, migration3...)
 		}
-		stmts = append(stmts, migration4...)
+		if version < 4 {
+			stmts = append(stmts, migration4...)
+		}
+		stmts = append(stmts, migration5...)
 		for _, s := range stmts {
 			if _, err := d.Exec(s); err != nil {
 				return fmt.Errorf("migration failed on %q: %w", firstLine(s), err)

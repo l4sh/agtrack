@@ -1,8 +1,9 @@
 package db
 
 // SchemaVersion is the schema this build writes. v2 is the Python 1.0.0
-// schema; v3 adds agent features and the spec entity.
-const SchemaVersion = 4
+// schema; v3 adds agent features and the spec entity; v4 agent continuity,
+// rules and lessons; v5 the December 2026 improvements.
+const SchemaVersion = 5
 
 // Statement lists, never split on semicolons (D15): trigger bodies contain
 // semicolons of their own.
@@ -479,4 +480,54 @@ END`,
     INSERT INTO lessons_fts(lessons_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
     INSERT INTO lessons_fts(rowid, title, body) VALUES (new.id, new.title, new.body);
 END`,
+}
+
+// migration5 is v4 -> v5 (docs/improvements-2026-12.md "Schema migration and
+// rollout"): stored specs, uncommitted and branch-tagged revisions, comment
+// scopes, relayed statements, merged-without-PR evidence and the no-pr
+// artifact. Additive except two CHECK widenings, which rebuild their tables
+// with ids kept.
+var migration5 = []string{
+	`ALTER TABLE specs ADD COLUMN storage TEXT NOT NULL DEFAULT 'file' CHECK(storage IN ('file','stored'))`,
+	`ALTER TABLE spec_versions ADD COLUMN uncommitted INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE spec_versions ADD COLUMN git_branch TEXT`,
+	`ALTER TABLE notes ADD COLUMN scope TEXT CHECK(scope IN ('quote','section','subtree','range','spec'))`,
+	`ALTER TABLE notes ADD COLUMN span_anchor_id INTEGER REFERENCES spec_anchors(id) ON DELETE SET NULL`,
+	`ALTER TABLE notes ADD COLUMN said_by TEXT`,
+	`ALTER TABLE notes ADD COLUMN said_quote TEXT`,
+	`ALTER TABLE events ADD COLUMN said_by TEXT`,
+	`UPDATE notes SET scope = CASE
+        WHEN target_type = 'spec' THEN 'spec'
+        WHEN quote IS NOT NULL AND quote <> '' THEN 'quote'
+        ELSE 'section' END
+     WHERE target_type IN ('spec','spec_anchor') AND parent_id IS NULL`,
+	`CREATE TABLE task_evidence_v5 (
+    id          INTEGER PRIMARY KEY,
+    task_id     INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    subtask_id  INTEGER REFERENCES subtasks(id) ON DELETE CASCADE,
+    event_id    INTEGER REFERENCES events(id) ON DELETE SET NULL,
+    kind        TEXT NOT NULL
+                CHECK(kind IN ('commit','branch','pr','test','file','url','note','merged')),
+    value       TEXT NOT NULL,
+    actor       TEXT,
+    created_at  TEXT NOT NULL
+)`,
+	`INSERT INTO task_evidence_v5 SELECT id, task_id, subtask_id, event_id, kind, value, actor, created_at FROM task_evidence`,
+	`DROP TABLE task_evidence`,
+	`ALTER TABLE task_evidence_v5 RENAME TO task_evidence`,
+	`CREATE INDEX idx_task_evidence_task ON task_evidence(task_id)`,
+	`CREATE TABLE artifacts_v5 (
+    id          INTEGER PRIMARY KEY,
+    task_id     INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL
+                CHECK(kind IN ('branch','commit','file','url','run','worktree','no-pr')),
+    value       TEXT NOT NULL,
+    label       TEXT,
+    actor       TEXT,
+    created_at  TEXT NOT NULL,
+    UNIQUE(task_id, kind, value)
+)`,
+	`INSERT INTO artifacts_v5 SELECT id, task_id, kind, value, label, actor, created_at FROM artifacts`,
+	`DROP TABLE artifacts`,
+	`ALTER TABLE artifacts_v5 RENAME TO artifacts`,
 }
