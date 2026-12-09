@@ -709,6 +709,23 @@ func tagRm(c *Ctx) error {
 
 // --- pull requests ---------------------------------------------------------------------
 
+// prNone records a deliberate no-PR delivery as a no-pr artifact.
+func prNone(c *Ctx) error {
+	reason := strings.TrimSpace(c.Str("reason"))
+	if reason == "" {
+		return errs.Usage("pr none needs --reason (why the task has no PR)")
+	}
+	task, err := c.S.GetTask(c.Str("task"), true)
+	if err != nil {
+		return err
+	}
+	a, err := c.S.AddArtifact(task, "no-pr", reason, "")
+	if err != nil {
+		return err
+	}
+	return c.mutated(fmt.Sprintf("task %d: no PR (%s)", task.Int("id"), reason), a)
+}
+
 func prAdd(c *Ctx) error {
 	show := func(ids []int64) error {
 		pr, err := c.S.GetPR(ids[0])

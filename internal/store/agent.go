@@ -266,7 +266,7 @@ FROM task_deps d JOIN tasks t ON t.id = d.task_id WHERE d.depends_on_id = ? ORDE
 // --- artifacts (design §6.2) --------------------------------------------------------------------
 
 // ArtifactKinds are the artifact kinds.
-var ArtifactKinds = []string{"branch", "commit", "file", "url", "run", "worktree"}
+var ArtifactKinds = []string{"branch", "commit", "file", "url", "run", "worktree", "no-pr"}
 
 // AddArtifact records a branch/commit/file/... on a task (idempotent on
 // task+kind+value; a new label updates it).

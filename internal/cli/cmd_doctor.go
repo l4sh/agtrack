@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/l4sh/agtrack/internal/errs"
 	"github.com/l4sh/agtrack/internal/refs"
@@ -70,12 +71,19 @@ func cmdDoctor(c *Ctx) error {
 		return err
 	}
 	findings := []*row.Row{}
-	add := func(typ string, taskID int64, msg, suggested string) {
+	// about is the actor whose work a finding concerns (the task's claim
+	// holder or starter, a note's author), for `--fix --by`.
+	about := map[*row.Row]string{}
+	add := func(typ string, taskID int64, msg, suggested string, actor ...string) {
 		var tid any
 		if taskID != 0 {
 			tid = taskID
 		}
-		findings = append(findings, row.Of("type", typ, "task", tid, "message", msg, "suggested", suggested))
+		f := row.Of("type", typ, "task", tid, "message", msg, "suggested", suggested)
+		if len(actor) > 0 {
+			about[f] = actor[0]
+		}
+		findings = append(findings, f)
 	}
 	f := store.TaskFilter{Context: c.Context, Project: project, AllContexts: c.Bool("all_contexts"), Order: "id"}
 
@@ -110,7 +118,7 @@ func cmdDoctor(c *Ctx) error {
 		switch reason := t.Str("stale_reason"); reason {
 		case "":
 		case "all-steps-done":
-			add("finished_parent_open", id, fmt.Sprintf("#%d has every step done but is still in progress", id), fmt.Sprintf("agtrack task done %d", id))
+			add("finished_parent_open", id, fmt.Sprintf("#%d has every step done but is still in progress", id), fmt.Sprintf("agtrack task done %d", id), taskActor(c, t))
 		default:
 			add("stale_task", id, fmt.Sprintf("#%d is stale (%s, last event %s)", id, reason, t.Str("last_event")), fmt.Sprintf("agtrack task snooze %d --until 7d", id))
 		}
@@ -124,7 +132,7 @@ func cmdDoctor(c *Ctx) error {
 		if !inScope[id] {
 			continue
 		}
-		add("stale_claim", id, fmt.Sprintf("#%d claimed by %s, quiet for %s", id, cl.Str("holder"), cl.Str("quiet")), fmt.Sprintf("agtrack task release %d --force", id))
+		add("stale_claim", id, fmt.Sprintf("#%d claimed by %s, quiet for %s", id, cl.Str("holder"), cl.Str("quiet")), fmt.Sprintf("agtrack task release %d --force", id), cl.Str("holder"))
 	}
 	seenNote := map[int64]bool{}
 	for _, t := range open {
@@ -137,7 +145,7 @@ func cmdDoctor(c *Ctx) error {
 				continue
 			}
 			seenNote[n.Int("id")] = true
-			add("unacked_handoff", t.Int("id"), fmt.Sprintf("handoff note %d by %s on #%d is not acknowledged", n.Int("id"), n.Str("actor"), t.Int("id")), fmt.Sprintf("agtrack note ack %d", n.Int("id")))
+			add("unacked_handoff", t.Int("id"), fmt.Sprintf("handoff note %d by %s on #%d is not acknowledged", n.Int("id"), n.Str("actor"), t.Int("id")), fmt.Sprintf("agtrack note ack %d", n.Int("id")), n.Str("actor"))
 		}
 	}
 	for _, t := range prog {
@@ -196,11 +204,110 @@ func cmdDoctor(c *Ctx) error {
 		add("proposed_rule", 0, fmt.Sprintf("rule %d waits for approval: %s", r.Int("id"), r.Str("summary")), fmt.Sprintf("agtrack rule approve %d", r.Int("id")))
 	}
 
+	if c.Bool("fix") {
+		return doctorFix(c, findings, about)
+	}
 	if err := c.emit(findings, "finding", len(findings)); err != nil {
 		return err
 	}
 	if len(findings) > 0 && c.Bool("strict") {
 		return exitCode(errs.ExitConflict)
+	}
+	return nil
+}
+
+// taskActor is whose work a task is: its claim holder, else whoever wrote
+// to it last.
+func taskActor(c *Ctx, t *row.Row) string {
+	if v := t.Str("claimed_by"); v != "" {
+		return v
+	}
+	a, _ := c.S.TaskLastActor(t.Int("id"))
+	return a
+}
+
+// fixable are the finding types `doctor --fix` may apply. An unacked handoff
+// is only acknowledged by its own author: acking someone else's would claim
+// work nobody took on. Nothing here resolves a note.
+var fixable = map[string]bool{"finished_parent_open": true, "unacked_handoff": true, "stale_claim": true}
+
+// doctorFix runs (with --yes) or lists the suggested command of each fixable
+// finding, through the same CLI entry point a human would use.
+func doctorFix(c *Ctx, findings []*row.Row, about map[*row.Row]string) error {
+	kinds := map[string]bool{}
+	for _, k := range strings.Split(c.Str("kind"), ",") {
+		if k = strings.TrimSpace(k); k != "" {
+			if !fixable[k] {
+				return errs.Usage("--kind %s is not fixable; choose from finished_parent_open, unacked_handoff, stale_claim", k)
+			}
+			kinds[k] = true
+		}
+	}
+	by := c.Str("by")
+	if by == "self" {
+		if c.Actor == "" {
+			return errs.Usage("--by self needs an actor: set AGTRACK_ACTOR or pass --actor")
+		}
+		by = c.Actor
+	}
+	var plan []*row.Row
+	for _, f := range findings {
+		typ := f.Str("type")
+		if !fixable[typ] || (len(kinds) > 0 && !kinds[typ]) {
+			continue
+		}
+		who := about[f]
+		if by != "" && who != by {
+			continue
+		}
+		if typ == "unacked_handoff" && (c.Actor == "" || who != c.Actor) {
+			continue
+		}
+		plan = append(plan, f)
+	}
+	results := []*row.Row{}
+	for _, f := range plan {
+		cmd := f.Str("suggested")
+		r := row.Of("type", f.Str("type"), "task", f.Get("task"), "command", cmd, "applied", false)
+		if c.Bool("yes") {
+			argv := append([]string{"-q"}, strings.Fields(strings.TrimPrefix(cmd, "agtrack "))...)
+			if c.DBPath != "" {
+				argv = append([]string{"--db", c.DBPath}, argv...)
+			}
+			if c.Actor != "" {
+				argv = append([]string{"--actor", c.Actor}, argv...)
+			}
+			if c.Session != "" {
+				argv = append([]string{"--session", c.Session}, argv...)
+			}
+			var out, errb strings.Builder
+			if code := Run(argv, Streams{Out: &out, Err: &errb}); code != 0 {
+				r.Set("error", strings.TrimSpace(errb.String()))
+			} else {
+				r.Set("applied", true)
+			}
+		}
+		results = append(results, r)
+	}
+	if c.structured() {
+		return c.emit(results, "fix", len(results))
+	}
+	if len(results) == 0 {
+		c.println("nothing to fix")
+		return nil
+	}
+	for _, r := range results {
+		switch {
+		case !c.Bool("yes"):
+			c.println("would run: " + r.Str("command"))
+		case r.Get("applied") == true:
+			c.println("ran: " + r.Str("command"))
+		default:
+			c.println("failed: " + r.Str("command") + ": " + r.Str("error"))
+		}
+	}
+	if !c.Bool("yes") {
+		c.println("(dry run; pass --yes to apply)")
 	}
 	return nil
 }

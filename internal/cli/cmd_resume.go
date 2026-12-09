@@ -922,7 +922,7 @@ func printResume(c *Ctx, p *row.Row) {
 			pr.line("checkpt", checkpointLine(cp))
 		}
 		if s := p.Get("stale"); s != nil {
-			pr.line("stale", fmt.Sprint(s))
+			pr.line("stale", staleLine(s))
 		}
 		var lines []string
 		for _, s := range rows(p.Get("steps")) {
@@ -1042,7 +1042,7 @@ func printSections(c *Ctx, p *row.Row) {
 			pr.block("lessons", lessonLines(p))
 		case "stale":
 			if v != nil {
-				pr.line("stale", fmt.Sprint(v))
+				pr.line("stale", staleLine(v))
 			}
 		default:
 			var lines []string
@@ -1138,4 +1138,25 @@ func render0(v any) string {
 		return "-"
 	}
 	return fmt.Sprint(v)
+}
+
+// staleLine renders resume's stale value (a row from TaskStaleness) for plain
+// and table output: "idle>7d (age 23d, last event 2026-11-16, 0 open steps)".
+func staleLine(v any) string {
+	st, ok := v.(*row.Row)
+	if !ok {
+		return fmt.Sprint(v)
+	}
+	var parts []string
+	if a := st.Str("age"); a != "" {
+		parts = append(parts, "age "+a)
+	}
+	if last := st.Str("last_event"); last != "" {
+		if len(last) >= 10 {
+			last = last[:10]
+		}
+		parts = append(parts, "last event "+last)
+	}
+	parts = append(parts, plural(st.Int("open_steps"), "open step", "open steps"))
+	return st.Str("stale_reason") + " (" + strings.Join(parts, ", ") + ")"
 }
