@@ -59,7 +59,22 @@ func (s *Store) scoped(base string) string {
 	return base + ":" + s.Actor
 }
 
+// sessionScoped is the key an agent's default (session) pin is written to:
+// per actor and session when a session is known, else per actor.
+func (s *Store) sessionScoped(base string) string {
+	if s.Actor != "" && s.Session != "" {
+		return base + ":" + s.Actor + ":" + s.Session
+	}
+	return s.scoped(base)
+}
+
+// pin reads a pin: this session's, then the actor's, then the global one.
 func (s *Store) pin(base string) (string, bool) {
+	if s.Actor != "" && s.Session != "" {
+		if v, ok := s.getMeta(base + ":" + s.Actor + ":" + s.Session); ok && v != "" {
+			return v, true
+		}
+	}
 	if s.Actor != "" {
 		if v, ok := s.getMeta(base + ":" + s.Actor); ok && v != "" {
 			return v, true
@@ -194,10 +209,8 @@ func (s *Store) pinnedProject(notify bool) (*row.Row, string, string) {
 	// through to the human's global project pin: after `ctx use` drops the
 	// actor's pin, an unqualified write must fail, not land in someone
 	// else's project (design §4.5).
-	if s.Actor != "" {
-		if _, ok := s.getMeta("current_context:" + s.Actor); ok {
-			return nil, "", ""
-		}
+	if s.actorScoped() {
+		return nil, "", ""
 	}
 	if value, ok := s.getMeta("current_project"); ok && value != "" {
 		if p := s.pinTarget(value); p != nil {
@@ -205,6 +218,24 @@ func (s *Store) pinnedProject(notify bool) (*row.Row, string, string) {
 		}
 	}
 	return nil, "", ""
+}
+
+// actorScoped reports whether the actor has pinned a context of its own (for
+// this session or actor-wide): then the human's global project pin is not
+// consulted (design §4.5).
+func (s *Store) actorScoped() bool {
+	if s.Actor == "" {
+		return false
+	}
+	if _, ok := s.getMeta("current_context:" + s.Actor); ok {
+		return true
+	}
+	if s.Session != "" {
+		if _, ok := s.getMeta("current_context:" + s.Actor + ":" + s.Session); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // pinTarget is the pinned project id's row, provided it lies in the current
@@ -316,10 +347,8 @@ func (s *Store) projectPin() (string, bool) {
 			return v, true
 		}
 	}
-	if s.Actor != "" {
-		if _, ok := s.getMeta("current_context:" + s.Actor); ok {
-			return "", false
-		}
+	if s.actorScoped() {
+		return "", false
 	}
 	v, ok := s.getMeta("current_project")
 	return v, ok && v != ""
@@ -342,7 +371,9 @@ func (s *Store) fullPath(p *row.Row) string {
 // over the pin (D1: a named scope is never overridden by a pin elsewhere).
 func (s *Store) scopeContext() *row.Row {
 	if s.Context != "" {
-		return s.getContext(s.Context, false)
+		// An explicit -c that names no context is an error, never "no
+		// restriction" (which would let any pin through).
+		return s.getContext(s.Context, true)
 	}
 	return s.currentContext()
 }
@@ -356,18 +387,18 @@ func (s *Store) CurrentProject() (r *row.Row, err error) {
 func (s *Store) useContext(name string) *row.Row {
 	ctx := s.getContext(name, true)
 	s.tx(func() {
-		s.setMeta(s.scoped("current_context"), strp(ctx.Str("name")))
-		// D1: a project pin that points into another context is dropped.
-		if value, ok := s.projectPin(); ok {
+		// The context pin lives at the same scope as the default project
+		// pin: this session's when one is known. Only the project pin of that
+		// same scope is dropped when it points into another context; a
+		// sticky (actor-wide) pin elsewhere is left for the sessions using it.
+		key := s.sessionScoped("current_context")
+		s.setMeta(key, strp(ctx.Str("name")))
+		pkey := s.sessionScoped("current_project")
+		if value, ok := s.getMeta(pkey); ok && value != "" {
 			id, _ := strconv.ParseInt(value, 10, 64)
 			p := s.one("SELECT context_id FROM projects WHERE id = ?", id)
 			if p == nil || p.Int("context_id") != ctx.Int("id") {
-				// A global pin may still shine through a cleared actor pin;
-				// currentProject() ignores it while it lies elsewhere.
-				s.setMeta(s.scoped("current_project"), nil)
-				if s.Actor != "" && s.Session != "" {
-					s.setMeta("current_project:"+s.Actor+":"+s.Session, nil)
-				}
+				s.setMeta(pkey, nil)
 			}
 		}
 		s.event("context", ctx.Int("id"), "use", nil, 0, 0, "")
@@ -382,17 +413,17 @@ func (s *Store) UseContext(name string) (r *row.Row, err error) {
 }
 
 func (s *Store) useProject(project *row.Row, sticky bool) *row.Row {
-	key := s.scoped("current_project")
-	if s.Actor != "" && s.Session != "" && !sticky {
-		key = "current_project:" + s.Actor + ":" + s.Session
+	pkey, ckey := s.sessionScoped("current_project"), s.sessionScoped("current_context")
+	if sticky {
+		pkey, ckey = s.scoped("current_project"), s.scoped("current_context")
 	}
 	s.tx(func() {
-		s.setMeta(key, strp(strconv.FormatInt(project.Int("id"), 10)))
+		s.setMeta(pkey, strp(strconv.FormatInt(project.Int("id"), 10)))
 		if s.Actor != "" {
-			s.touchPin(key)
+			s.touchPin(pkey)
 		}
 		if ctx := s.one("SELECT name FROM contexts WHERE id = ?", project.Int("context_id")); ctx != nil {
-			s.setMeta(s.scoped("current_context"), strp(ctx.Str("name")))
+			s.setMeta(ckey, strp(ctx.Str("name")))
 		}
 		s.event("project", project.Int("id"), "use", nil, 0, project.Int("id"), "")
 	})

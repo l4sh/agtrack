@@ -117,3 +117,35 @@ func TestUnlinkedRepoWithPin(t *testing.T) {
 	e.fails(1, "--session", "s1", "task", "add", "y")
 	e.ok("--session", "s1", "task", "add", "y", "-p", "api")
 }
+
+// Review: a session's project pin and its context stay with that session;
+// another session's `project use` in another context does not break it.
+func TestSessionPinsAcrossContexts(t *testing.T) {
+	e := newEnv(t)
+	e.actor = "bot"
+	e.ok("ctx", "add", "ca")
+	e.ok("project", "add", "p1")
+	e.ok("project", "add", "p3")
+	e.ok("ctx", "add", "cb")
+	e.ok("-c", "cb", "project", "add", "p2")
+	e.ok("-c", "cb", "project", "add", "p4")
+	e.ok("project", "use", "cb/p4", "--sticky")
+	e.ok("--session", "s1", "project", "use", "ca/p1")
+	e.ok("--session", "s2", "project", "use", "cb/p2")
+	e.ok("--session", "s1", "task", "add", "x")
+	e.ok("--session", "s2", "task", "add", "y")
+	if got := obj(e.json("task", "show", "1"))["project"]; got != "p1" {
+		t.Errorf("s1 filed into %v, want p1", got)
+	}
+	if got := obj(e.json("task", "show", "2"))["project"]; got != "p2" {
+		t.Errorf("s2 filed into %v, want p2", got)
+	}
+	// ctx use in one session keeps the sticky pin for the others.
+	e.ok("--session", "s3", "ctx", "use", "ca")
+	e.ok("--session", "s5", "task", "add", "z")
+	if got := obj(e.json("task", "show", "3"))["project"]; got != "p4" {
+		t.Errorf("sticky pin lost after another session's ctx use: %v", got)
+	}
+	// An unknown -c is an error, not "any context".
+	e.fails(3, "--session", "s1", "-c", "absent", "task", "add", "w")
+}
