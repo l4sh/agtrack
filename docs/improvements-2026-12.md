@@ -14,6 +14,7 @@ dependency (the viewer stays vanilla JS with no build step, the binary stays pur
 
 **Examples in this document are invented** (`acme/shop`, `acme/api`, spec `auth`).
 
+<!-- agtrack:id project-resolution-the-repo-you-stand-in-wins -->
 ## 1. Project resolution: the repo you stand in wins
 
 ### Problem
@@ -86,6 +87,7 @@ flowchart TD
   its own pin.
 - `resume` and `task add` in the same directory always agree; a test runs both and compares.
 
+<!-- agtrack:id specs-without-a-commit -->
 ## 2. Specs without a commit
 
 Two changes: file specs no longer need a clean working copy, and a spec can live in the store
@@ -126,6 +128,7 @@ with no file at all.
 
 The viewer shows "stored in agtrack" beside the revision label for a stored spec.
 
+<!-- agtrack:id download-the-spec-markdown -->
 ## 3. Download the spec markdown
 
 - **CLI:** `spec export <spec> [--rev N] [-o FILE] [--no-pins] [--force]`. Default: the head
@@ -144,6 +147,7 @@ The viewer shows "stored in agtrack" beside the revision label for a stored spec
 
 Exporting with open comments inlined is out of scope; see Q4.
 
+<!-- agtrack:id spec-lifecycle-move-retire-spec-level-notes -->
 ## 4. Spec lifecycle: move, retire, spec-level notes
 
 - **`spec mv <spec> <new-path> [--repo-root DIR] [--project P]`** relocates a spec and keeps
@@ -165,6 +169,7 @@ Exporting with open comments inlined is out of scope; see Q4.
   on the spec itself (`target_type = 'spec'`, already allowed by the schema). The viewer's
   "Comment on the whole spec" uses the same path (section 5).
 
+<!-- agtrack:id viewer-comments-with-a-wider-scope -->
 ## 5. Viewer: comments with a wider scope
 
 Today a comment must quote text inside one section; a selection that crosses a heading is
@@ -201,6 +206,7 @@ refused ("Select text within a single section."). A comment can now take one of 
 - `spec watch` / `await` lines carry the scope, and the released-comment JSON gains `scope`
   and `span` fields.
 
+<!-- agtrack:id viewer-resolve-in-one-step -->
 ## 6. Viewer: resolve in one step
 
 - Clicking **Resolve** on a thread or reply resolves it immediately, with no form. The card
@@ -214,6 +220,7 @@ refused ("Select text within a single section."). A comment can now take one of 
 - Resolving still records who resolved and when; a human's notes are still never resolved by
   the agent (the CLI is unchanged).
 
+<!-- agtrack:id viewer-keyboard-navigation -->
 ## 7. Viewer: keyboard navigation
 
 Everything the viewer does must be reachable from the keyboard: reading, moving between
@@ -278,6 +285,7 @@ The browse viewer gets the same help, palette, `Esc` and dialog behaviour.
 - The help overlay has a switch that turns single-key shortcuts off, kept in `localStorage`
   (WCAG 2.1.4). Modifier shortcuts and the palette stay on.
 
+<!-- agtrack:id command-palette -->
 ## 8. Command palette
 
 `Ctrl/Cmd+K` opens a palette in both viewers: a text field over a ranked list. Today the same
@@ -303,6 +311,7 @@ keys focus the outline filter, which keeps `/`.
 - **No new server endpoint.** The palette uses data the page already has or the browse API
   already serves.
 
+<!-- agtrack:id cli-ergonomics-accept-the-forms-agents-guess -->
 ## 9. CLI ergonomics: accept the forms agents guess
 
 Agents repeatedly guess forms that are usage errors today. Accept the common ones, and make
@@ -326,6 +335,7 @@ every usage error point at the right form.
   each fenced `agtrack …` example through the parser (without executing it) and fails on a
   usage error.
 
+<!-- agtrack:id notes-and-handoffs -->
 ## 10. Notes and handoffs
 
 - **Relayed statements:** `--said-by NAME --quote "exact words"` on `task note`, `log add`,
@@ -344,6 +354,7 @@ every usage error point at the right form.
   written by agents, with resolution `task closed`. Notes written by a human, and blockers and
   questions from anyone, stay open and are listed in the `task done` output.
 
+<!-- agtrack:id output-and-doctor-fixes -->
 ## 11. Output and doctor fixes
 
 - **`resume` prints a raw Go value** on the `stale` line in plain and table formats:
@@ -365,6 +376,7 @@ every usage error point at the right form.
 
   Without `--yes` it prints what it would run. It never resolves a human's note.
 
+<!-- agtrack:id specs-and-branches -->
 ## 12. Specs and branches
 
 A spec file can differ between branches. Today a task on a branch that carries a newer spec
@@ -378,6 +390,7 @@ imported from another branch.
   reports it as drift until the head contains the section.
 - History stays linear; no per-branch heads.
 
+<!-- agtrack:id security -->
 ## 13. Security
 
 Profile: a single-user tool on one machine (`app-profile: tenancy=personal risk=low`), stage
@@ -414,6 +427,7 @@ are idempotent status changes. No step-up or hold.
 Security
 Rules: APP-048, APP-051, APP-066, APP-078, APP-096, APP-167 · Checklist: S0-P1 · Threats: n/a (local single-user tool; no catalog threat applies beyond the rows above)
 
+<!-- agtrack:id schema-migration-and-rollout -->
 ## 14. Schema migration and rollout
 
 All changes are additive and arrive as schema **v5** through the existing in-binary migration
@@ -437,6 +451,7 @@ migrations did.
   behaviour above. The spec-review reference loses the "commit only the spec file before
   sync" step as a requirement, keeping it as a recommendation.
 
+<!-- agtrack:id tests -->
 ## 15. Tests
 
 - Go tests for each CLI and store behaviour named above, in the existing `internal/cli`,
@@ -453,6 +468,7 @@ migrations did.
   Checks run at 1280 and 390 px, light and dark.
 - The documentation-forms test from section 9.
 
+<!-- agtrack:id open-questions -->
 ## 16. Open questions
 
 Each default is what gets built if approval does not say otherwise.
@@ -469,6 +485,7 @@ Each default is what gets built if approval does not say otherwise.
   batch. The download is the spec as written.
 - **Q5. Pin TTL default.** Default: 12 hours since the pin was set or last used.
 
+<!-- agtrack:id build-order -->
 ## 17. Build order
 
 1. Section 1 (project resolution) and section 11 (output and doctor fixes): they fix silent
