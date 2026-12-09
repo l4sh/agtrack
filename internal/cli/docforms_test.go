@@ -22,7 +22,7 @@ func TestDocumentedCommandsParse(t *testing.T) {
 		}
 		return nil
 	})
-	cmdRE := regexp.MustCompile(`(?:^|\$\(|&&\s*|;\s*|\|\s*)agtrack\s+([^|;&)]*)`)
+	cmdRE := regexp.MustCompile(`(?:^(?:\$\s+)?|\$\(|&&\s*|;\s*|\|\s*)agtrack\s+([^|;&)]*)`)
 	commentRE := regexp.MustCompile(`\s#\s.*$|\s{2,}#.*$`)
 	// A <placeholder> stands for one value; 1 also satisfies integer flags.
 	placeholderRE := regexp.MustCompile(`<[^>]*>`)

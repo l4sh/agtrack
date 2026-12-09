@@ -124,8 +124,7 @@ async function run(browser, width, scheme) {
 
 (async () => {
   const browser = await chromium.launch(process.env.AGTRACK_CHROME ? { executablePath: process.env.AGTRACK_CHROME } : {});
-  await run(browser, 1280, "light");
-  await run(browser, 390, "dark");
+  for (const [width, scheme] of [[1280, "light"], [1280, "dark"], [390, "light"], [390, "dark"]]) await run(browser, width, scheme);
   await browser.close();
   process.exit(failed ? 1 : 0);
 })().catch((err) => {

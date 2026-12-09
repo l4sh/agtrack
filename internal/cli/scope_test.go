@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // Comment scopes (docs/improvements-2026-12.md §5): section, subtree, range
@@ -105,8 +106,15 @@ func TestRangeQuoteCapped(t *testing.T) {
 	if len(got) > 4096 || !strings.HasPrefix(got, "HEAD") || !strings.HasSuffix(got, "TAIL") || !strings.Contains(got, "…") {
 		t.Fatalf("quote of %d bytes: %.40q … %.40q", len(got), got, got[max(0, len(got)-40):])
 	}
-	if !strings.Contains(got, "é…x") && !strings.Contains(got, "é…") {
-		t.Errorf("cut is not on a rune boundary near the join: %q", got[2030:2070])
+	if !utf8.ValidString(got) {
+		t.Errorf("the cut split a rune: %q", got[2030:2070])
+	}
+	// Shifted by one byte, both cuts fall inside two-byte runes unless the
+	// cap trims to a boundary.
+	odd := "HEADx" + strings.Repeat("é", 4000) + strings.Repeat("ü", 3000) + "TAIL"
+	n = obj(obj(e.json("spec", "note", "auth#tokens..sessions", "--quote", odd, "odd"))["note"])
+	if q := n["quote"].(string); !utf8.ValidString(q) || len(q) > 4096 {
+		t.Errorf("odd-offset cap: valid %v, %d bytes", utf8.ValidString(q), len(q))
 	}
 	// A quote within one section is not capped.
 	n = obj(obj(e.json("spec", "note", "auth#tokens", "--quote", strings.Repeat("y", 5000), "x"))["note"])

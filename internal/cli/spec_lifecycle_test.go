@@ -610,3 +610,24 @@ func TestBatchPinWritesFollowCommit(t *testing.T) {
 	e.commit()
 	e.ok("spec", "sync", "auth")
 }
+
+// Review (tests): pins are written into an uncommitted file, and refused once
+// the file changed after the head revision.
+func TestPinOnUncommittedFile(t *testing.T) {
+	e := newSpecEnv(t)
+	e.ok("spec", "add", e.file)
+	if err := os.WriteFile(e.file, []byte(e.read()+"\n## Draft\n\nnot committed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.ok("spec", "sync", "auth")
+	e.ok("spec", "note", "auth#sessions", "pin me")
+	if !strings.Contains(e.read(), "<!-- agtrack:id ") {
+		t.Errorf("no pin written into the uncommitted file")
+	}
+	if err := os.WriteFile(e.file, []byte(e.read()+"\nmore\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.fails(4, "spec", "note", "auth#tokens", "x"); !strings.Contains(out, "has changed since") {
+		t.Errorf("changed file not refused: %s", out)
+	}
+}

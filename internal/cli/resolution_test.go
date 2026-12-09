@@ -197,3 +197,18 @@ func TestNextClaimAndSessionClaims(t *testing.T) {
 		t.Errorf("claim_session %v", got)
 	}
 }
+
+// Review (tests): a write through the pin refreshes its age, so a pin in use
+// does not expire a TTL after `project use`.
+func TestPinTouchedByWrites(t *testing.T) {
+	e, _ := resolutionEnv(t)
+	e.ok("--session", "s1", "project", "use", "api")
+	e.sql(`UPDATE meta SET value = '2020-01-01T00:00:00Z' WHERE key = 'current_project:bot:s1:at'`)
+	e.ok("config", "set", "pin.ttl", "0") // let the old pin through once
+	e.ok("--session", "s1", "task", "add", "write through the pin")
+	if at := e.q1(`SELECT value FROM meta WHERE key = 'current_project:bot:s1:at'`); at <= "2020-01-01T00:00:00Z" {
+		t.Errorf("the write did not refresh the pin's age: %s", at)
+	}
+	e.ok("config", "set", "pin.ttl", "1h")
+	e.ok("--session", "s1", "task", "add", "still pinned")
+}

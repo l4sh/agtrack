@@ -141,3 +141,13 @@ func TestIdemReceiptForgetsDeletedTarget(t *testing.T) {
 		}
 	}
 }
+
+// Review (tests): note add with a spec section ref is spec note.
+func TestNoteAddSpecAlias(t *testing.T) {
+	e := newSpecEnv(t)
+	e.ok("spec", "add", e.file)
+	e.ok("note", "add", "auth#tokens", "via the alias")
+	if out := e.ok("spec", "notes", "auth"); !strings.Contains(out, "via the alias") {
+		t.Errorf("spec note via alias missing:\n%s", out)
+	}
+}

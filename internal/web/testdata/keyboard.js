@@ -103,7 +103,7 @@ async function walkthrough(browser, width, scheme) {
   // Thread navigation, reply, resolve, undo.
   const myCard = page.locator("#notes-list .note-card", { hasText: "keyboard comment " + tag });
   const myId = Number(await myCard.getAttribute("data-note-id"));
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 60; i++) { // every viewport run adds open threads
     const sel = await page.evaluate(() => Number((document.querySelector(".note-card.is-selected") || {}).dataset?.noteId));
     if (sel === myId) break;
     await press(page, "n");
@@ -209,6 +209,19 @@ async function palette(browser, width, scheme) {
   const dl = page.waitForEvent("download");
   await press(page, "Enter");
   check((await dl).suggestedFilename() === "auth-r6.md", `${tag} running “Download markdown” downloads it`);
+
+  // In Diff View the revision on screen is the "to" side: downloading there
+  // saves that revision, not the head.
+  await page.locator('[data-view="diff"]').click();
+  const toSel = page.locator('#diff-banner select[aria-label="Compare to revision"]');
+  await toSel.waitFor();
+  await toSel.selectOption("4");
+  await page.waitForTimeout(200);
+  await page.locator("body").focus();
+  const dl2 = page.waitForEvent("download");
+  await press(page, "d");
+  check((await dl2).suggestedFilename() === "auth-r4.md", `${tag} d in Diff View downloads the revision shown (r4)`);
+  await page.locator('[data-view="document"]').click();
 
   await press(page, "Control+k");
   await page.keyboard.type("#");
@@ -342,8 +355,11 @@ async function xss(browser, width, scheme) {
 
 (async () => {
   const browser = await chromium.launch(process.env.AGTRACK_CHROME ? { executablePath: process.env.AGTRACK_CHROME } : {});
+  // The full matrix the spec asks for: 1280 and 390 px, light and dark.
   for (const [width, scheme] of [
     [1280, "light"],
+    [1280, "dark"],
+    [390, "light"],
     [390, "dark"],
   ]) {
     await walkthrough(browser, width, scheme);

@@ -694,3 +694,27 @@ func TestServeTaskContinuity(t *testing.T) {
 		t.Errorf("task list lacks stale_reason: %s", pl.body)
 	}
 }
+
+// Review (tests): the markdown endpoint on the real store returns exactly what
+// `spec export` prints, per revision and with or without pins.
+func TestServeMarkdownMatchesExport(t *testing.T) {
+	e := newSpecEnv(t)
+	e.ok("spec", "add", e.file)
+	e.ok("spec", "note", "auth#tokens", "pin it") // v2 carries a pin
+	e.commit()
+	e.actor = "agent1"
+	base := browseServer(t, e.env)
+	for _, c := range []struct{ query, want string }{
+		{"?rev=2&pins=1", e.ok("spec", "export", "auth", "--rev", "2")},
+		{"?rev=2&pins=0", e.ok("spec", "export", "auth", "--rev", "2", "--no-pins")},
+		{"?rev=1", e.ok("spec", "export", "auth", "--rev", "1")},
+	} {
+		r := get(t, base+"/api/spec/w%2Forbiter%2Fauth/markdown"+c.query)
+		if r.code != 200 || r.body != c.want {
+			t.Errorf("%s: %d, body differs from spec export (%d vs %d bytes)", c.query, r.code, len(r.body), len(c.want))
+		}
+	}
+	if r := get(t, base+"/api/spec/w%2Forbiter%2Fauth/markdown?rev=99"); r.code != 404 {
+		t.Errorf("unknown revision: %d", r.code)
+	}
+}

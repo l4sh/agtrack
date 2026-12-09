@@ -153,3 +153,15 @@ func TestApproveRevisionAndRelayAfterPlain(t *testing.T) {
 		t.Errorf("relayed approval swallowed by the plain one: %v", a)
 	}
 }
+
+// Review (tests): starting a task in a later session also acks the actor's
+// own handoff.
+func TestSelfHandoffAckedOnStart(t *testing.T) {
+	e := continuityEnv(t)
+	e.ok("task", "add", "a")
+	e.ok("--session", "s1", "task", "note", "1", "--kind", "handoff", "for later")
+	e.ok("--session", "s2", "task", "start", "1")
+	if n := noteByID(t, e, "1", "1"); n["acknowledged_by"] != "bot" {
+		t.Errorf("start in a later session did not ack: %v", n)
+	}
+}
