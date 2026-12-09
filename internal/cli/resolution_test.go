@@ -179,3 +179,21 @@ func TestLogAddIdemHashUnchanged(t *testing.T) {
 		t.Errorf("single -t hashes differently: %s vs %s", one, list)
 	}
 }
+
+// Review: next --claim stays in the resolved project, and a live claim of the
+// same actor in another session needs --steal.
+func TestNextClaimAndSessionClaims(t *testing.T) {
+	e, _ := resolutionEnv(t)
+	e.ok("task", "add", "in api", "-p", "api")
+	e.ok("task", "add", "in shop", "-p", "shop")
+	e.ok("--session", "s1", "project", "use", "shop")
+	out := e.ok("--session", "s1", "next", "--claim", "--todo")
+	if !strings.Contains(out, "in shop") {
+		t.Errorf("next --claim left the pinned project:\n%s", out)
+	}
+	e.fails(4, "--session", "s2", "task", "claim", "2")
+	e.ok("--session", "s2", "task", "claim", "2", "--steal")
+	if got := obj(e.json("task", "show", "2"))["claim_session"]; got != "s2" {
+		t.Errorf("claim_session %v", got)
+	}
+}

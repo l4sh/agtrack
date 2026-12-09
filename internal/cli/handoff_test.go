@@ -75,6 +75,7 @@ func TestSelfHandoffAckedOnPickup(t *testing.T) {
 	if n := noteByID(t, e, "1", "1"); n["acknowledged_at"] != nil {
 		t.Errorf("the writing session acked its own handoff: %v", n)
 	}
+	e.ok("--session", "s1", "task", "release", "1") // the first session is done
 	e.ok("--session", "s2", "task", "claim", "1")
 	if n := noteByID(t, e, "1", "1"); n["acknowledged_by"] != "bot" {
 		t.Errorf("later session did not ack: %v", n)

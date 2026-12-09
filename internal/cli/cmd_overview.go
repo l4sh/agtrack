@@ -158,6 +158,12 @@ func cmdNext(c *Ctx) error {
 		if project, err = c.resolveProject(c.Str("project"), true); err != nil {
 			return err
 		}
+	} else if !c.Bool("all_contexts") {
+		// The same resolver as every other command (section 1): the cwd
+		// repo's project, else this session's pin; with neither, the context.
+		if project, _, err = c.S.ResolveDefaultProject(false); err != nil {
+			return err
+		}
 	}
 	statuses := []string{"in-progress"}
 	if c.Bool("todo") {
