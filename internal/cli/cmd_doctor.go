@@ -175,6 +175,16 @@ func cmdDoctor(c *Ctx) error {
 		}
 	}
 
+	// file specs whose file is gone (moved, renamed, or its checkout moved)
+	missing, err := c.S.SpecsMissingFile(project, c.Context, c.Bool("all_contexts"))
+	if err != nil {
+		return err
+	}
+	for _, sp := range missing {
+		add("spec_missing_file", 0, fmt.Sprintf("spec %s: file not found at %s", sp.Str("ref"), sp.Str("path")),
+			fmt.Sprintf("agtrack spec mv %s <new-path>  (a moved checkout: agtrack spec relocate --from-root %s --to-root <new-root>)", sp.Str("ref"), sp.Str("repo_root")))
+	}
+
 	// machine-wide
 	aliased, unknown, err := c.S.ActorDrift()
 	if err != nil {

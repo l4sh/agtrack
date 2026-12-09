@@ -27,7 +27,7 @@ func (s *Store) openNoteCount(specID int64) int64 {
 }
 
 func (s *Store) latestApproval(sp *row.Row) *row.Row {
-	a := s.one("SELECT n.*, v.n AS revision FROM notes n LEFT JOIN spec_versions v ON v.id = n.version_id WHERE n.target_type = 'spec' AND n.target_id = ? AND n.kind = 'approval' ORDER BY n.id DESC LIMIT 1", sp.Int("id"))
+	a := s.one("SELECT n.*, v.n AS revision, v.uncommitted AS version_uncommitted FROM notes n LEFT JOIN spec_versions v ON v.id = n.version_id WHERE n.target_type = 'spec' AND n.target_id = ? AND n.kind = 'approval' ORDER BY n.id DESC LIMIT 1", sp.Int("id"))
 	if a == nil {
 		return nil
 	}
@@ -91,7 +91,7 @@ func (s *Store) SpecOfNote(noteID int64) (specID int64, err error) {
 
 func approvalRow(a *row.Row) *row.Row {
 	return row.Of("id", a.Int("id"), "by", a.Get("actor"), "at", a.Str("created_at"), "revision", a.Get("revision"), "note", nullable(a.Str("body")),
-		"version_id", a.Get("version_id"))
+		"version_id", a.Get("version_id"), "uncommitted", a.Int("version_uncommitted") == 1)
 }
 
 func buildNoteRow(n *row.Row) *row.Row {
@@ -147,7 +147,11 @@ func (s *Store) SpecApprove(specID int64, note string, buildNotes []string) (app
 	buildNoteRows = []*row.Row{}
 	s.tx(func() {
 		sp := s.specByID(specID)
+		s.refuseRetired(sp)
 		head := s.versionN(sp, 0)
+		if head.Int("uncommitted") == 1 && s.requireCommit() {
+			fail(errs.Conflict("v%d of %s is uncommitted; commit the file and run spec sync (spec.require_commit is true)", head.Int("n"), sp.Str("slug")))
+		}
 		// A bare repeat of a current approval is a no-op (double-click safe);
 		// one carrying a note or build notes is recorded as a new approval.
 		fresh := strings.TrimSpace(note) != ""
@@ -178,7 +182,7 @@ func (s *Store) SpecApprove(specID int64, note string, buildNotes []string) (app
 			detail += "; " + firstLine(body)
 		}
 		s.event("note", id, "spec-approved", detail, 0, sp.Int("project_id"), now)
-		approval = approvalRow(s.one("SELECT n.*, v.n AS revision FROM notes n JOIN spec_versions v ON v.id = n.version_id WHERE n.id = ?", id))
+		approval = approvalRow(s.one("SELECT n.*, v.n AS revision, v.uncommitted AS version_uncommitted FROM notes n JOIN spec_versions v ON v.id = n.version_id WHERE n.id = ?", id))
 	})
 	return approval, buildNoteRows, nil
 }
@@ -278,7 +282,7 @@ func (s *Store) SpecBuildNotes(specID int64) (out []*row.Row, err error) {
 func (s *Store) SpecApprovalNote(specID, noteID int64) (a *row.Row, stale bool, err error) {
 	defer guard(&err)
 	sp := s.specByID(specID)
-	r := s.one("SELECT n.*, v.n AS revision FROM notes n LEFT JOIN spec_versions v ON v.id = n.version_id WHERE n.id = ? AND n.kind = 'approval' AND n.target_type = 'spec' AND n.target_id = ?", noteID, specID)
+	r := s.one("SELECT n.*, v.n AS revision, v.uncommitted AS version_uncommitted FROM notes n LEFT JOIN spec_versions v ON v.id = n.version_id WHERE n.id = ? AND n.kind = 'approval' AND n.target_type = 'spec' AND n.target_id = ?", noteID, specID)
 	if r == nil {
 		return nil, false, nil
 	}
@@ -321,7 +325,9 @@ func (s *Store) SpecModel(specID int64) (out *row.Row, err error) {
 	}
 	specObj := row.Of("slug", info.Str("slug"), "ref", info.Str("ref"), "title", info.Get("title"), "source_path", info.Get("source_path"),
 		"status", info.Str("status"), "revision", head.Int("n"), "sha", head.Str("sha256"), "release_mode", s.releaseMode(),
-		"approval", approvalAny, "approval_stale", stale, "pending_comments", s.pendingComments(specID))
+		"approval", approvalAny, "approval_stale", stale, "pending_comments", s.pendingComments(specID),
+		"storage", sp.Str("storage"), "superseded_by", s.successorRef(sp), "uncommitted", head.Int("uncommitted") == 1,
+		"git_branch", head.Get("git_branch"), "retired", s.specRetirement(sp), "revisions", s.versionRows(specID))
 	fm := row.New()
 	if doc := parseVersion(head); doc.FrontMatter != nil {
 		for _, k := range doc.FrontMatter.Keys {
@@ -638,10 +644,22 @@ func (s *Store) SectionSubtree(sectionID int64) (out []*row.Row, err error) {
 func (s *Store) SpecVersions(specID int64) (out []*row.Row, err error) {
 	defer guard(&err)
 	out = []*row.Row{}
-	for _, v := range s.q("SELECT id, n, sha256, git_commit, parser_version, imported_at, actor FROM spec_versions WHERE spec_id = ? ORDER BY n", specID) {
+	for _, v := range s.q("SELECT id, n, sha256, git_commit, git_branch, uncommitted, parser_version, imported_at, actor FROM spec_versions WHERE spec_id = ? ORDER BY n", specID) {
+		v.Set("uncommitted", v.Int("uncommitted") == 1)
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// versionRows is the revision list of the document model: number, when, by
+// whom, from which branch, and whether the file was uncommitted.
+func (s *Store) versionRows(specID int64) []*row.Row {
+	out := []*row.Row{}
+	for _, v := range s.q("SELECT n, imported_at, actor, git_branch, uncommitted FROM spec_versions WHERE spec_id = ? ORDER BY n", specID) {
+		out = append(out, row.Of("n", v.Int("n"), "imported_at", v.Str("imported_at"), "actor", v.Get("actor"),
+			"git_branch", v.Get("git_branch"), "uncommitted", v.Int("uncommitted") == 1))
+	}
+	return out
 }
 
 // SpecRow is the spec row by id, as SpecInfo renders it.

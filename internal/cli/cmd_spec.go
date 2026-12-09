@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -31,16 +34,41 @@ func specTree() *argp.Command {
 	}
 	return &argp.Command{Name: "spec", Aliases: []string{"specs"}, Help: "specs: markdown documents addressable by section", SubRequired: true,
 		Subs: []*argp.Command{
-			{Name: "add", Help: "import a markdown file as a spec (the file is not modified)", Run: Handler(specAdd),
-				Args:  []argp.Arg{{Name: "file"}},
-				Flags: []argp.Flag{proj, {Long: "--slug", Help: "spec slug (default: the file name)"}, {Long: "--title"}}},
-			{Name: "sync", Help: "re-import the spec's file as a new revision, reconciling sections", Run: Handler(specSync),
+			{Name: "add", Help: "import a markdown file as a spec (the file is not modified), or create a stored spec with --stored", Run: Handler(specAdd),
+				Args: []argp.Arg{{Name: "file", Help: "markdown file; with --stored, the new spec's slug"}},
+				Flags: []argp.Flag{proj, {Long: "--slug", Help: "spec slug (default: the file name)"}, {Long: "--title"},
+					{Long: "--stored", Kind: argp.Bool, Help: "keep the spec in agtrack with no file; the argument is its slug"},
+					{Long: "--from", Metavar: "FILE", Help: "with --stored: the initial text, from FILE or - for stdin (default: a title heading)"}}},
+			{Name: "sync", Help: "re-import the spec's file (committed or not) as a new revision, reconciling sections", Run: Handler(specSync),
 				Args: []argp.Arg{{Name: "spec"}},
 				Flags: []argp.Flag{{Long: "--dry-run", Kind: argp.Bool, Help: "report what would change; write nothing"},
-					{Long: "--force", Kind: argp.Bool, Help: "import even with uncommitted changes to the file"},
-					{Long: "--strict", Kind: argp.Bool, Help: "exit 4, importing nothing, on any orphan or a rename below 0.9 confidence"}}},
+					{Long: "--force", Kind: argp.Bool, Hidden: true, Help: "accepted for old scripts; does nothing"},
+					{Long: "--strict", Kind: argp.Bool, Help: "exit 4, importing nothing, on any orphan or a rename below 0.9 confidence"},
+					{Long: "--from", Metavar: "FILE", Help: "a stored spec's new text, from FILE or - for stdin"}}},
+			{Name: "export", Help: "a revision's markdown, byte for byte as imported, to stdout or a file", Run: Handler(specExport),
+				Args: []argp.Arg{{Name: "spec"}},
+				Flags: []argp.Flag{{Long: "--rev", Kind: argp.PositiveInt, Metavar: "N", Help: "revision (default: head)"},
+					{Long: "--output", Short: "-o", Metavar: "FILE", Help: "write to FILE instead of stdout (refuses an existing file)"},
+					{Long: "--no-pins", Kind: argp.Bool, Help: "drop the <!-- agtrack:id … --> lines"},
+					{Long: "--force", Kind: argp.Bool, Help: "with -o: overwrite an existing file"}}},
+			{Name: "mv", Aliases: []string{"move"}, Help: "relocate a spec's file, store it, or move it to another project, keeping its history", Run: Handler(specMv),
+				Args: []argp.Arg{{Name: "spec"}, {Name: "path", NArgs: "?", Help: "the file's new path (a stored spec is written there)"}},
+				Flags: []argp.Flag{{Long: "--repo-root", Metavar: "DIR", Help: "the checkout the new path is relative to (default: its git toplevel)"},
+					{Long: "--project", Short: "-p", Metavar: "REF", Help: "move the spec to this project"},
+					{Long: "--slug", Metavar: "NEW", Help: "new slug (required when the slug is taken in the target project)"},
+					{Long: "--stored", Kind: argp.Bool, Help: "keep the spec in agtrack with no file (the file is left in place)"},
+					{Long: "--force", Kind: argp.Bool, Help: "overwrite an existing file when a stored spec is written out"}}},
+			{Name: "relocate", Help: "rewrite the repo root of every spec under a directory that was renamed or moved", Run: Handler(specRelocate),
+				Flags: []argp.Flag{{Long: "--from-root", Metavar: "OLD", Help: "the directory as recorded"},
+					{Long: "--to-root", Metavar: "NEW", Help: "where it is now"}}},
+			{Name: "retire", Help: "mark a spec superseded (with a successor) or archived; it is hidden and read-only", Run: Handler(specRetire),
+				Args: []argp.Arg{{Name: "spec"}},
+				Flags: []argp.Flag{{Long: "--superseded-by", Metavar: "SPEC", Help: "the spec that replaces it"},
+					{Long: "--note", Metavar: "TEXT", Help: "why"}}},
+			{Name: "unretire", Help: "make a retired spec writable and listed again", Run: Handler(specUnretire), Args: []argp.Arg{{Name: "spec"}}},
 			{Name: "status", Help: "compare each spec's file with its head revision", Run: Handler(specStatus), Flags: []argp.Flag{proj}},
-			{Name: "ls", Aliases: []string{"list"}, Help: "list specs", Run: Handler(specLs), Flags: append([]argp.Flag{proj}, listFlags()...)},
+			{Name: "ls", Aliases: []string{"list"}, Help: "list specs (retired ones with --all)", Run: Handler(specLs),
+				Flags: append([]argp.Flag{proj, {Long: "--all", Kind: argp.Bool, Help: "include superseded and archived specs"}}, listFlags()...)},
 			{Name: "toc", Help: "a spec's sections: slug, number, heading, open notes, tasks, pin", Run: Handler(specToc),
 				Args: []argp.Arg{{Name: "spec"}}, Flags: []argp.Flag{{Long: "--depth", Kind: argp.PositiveInt, Metavar: "N"}}},
 			{Name: "show", Help: "a section's text (body only), or a spec's summary", Run: Handler(specShow),
@@ -64,7 +92,8 @@ func specTree() *argp.Command {
 			{Name: "link", Help: "link a section to a task (pins it lazily)", Run: Handler(specLink),
 				Args: []argp.Arg{{Name: "section"}, {Name: "task"}},
 				Flags: []argp.Flag{{Long: "--kind", Choices: store.SpecLinkKinds, Default: "implements"},
-					{Long: "--subtree", Kind: argp.Bool, Help: "the link covers the section's descendants too"}}},
+					{Long: "--subtree", Kind: argp.Bool, Help: "the link covers the section's descendants too"},
+					{Long: "--rev", Kind: argp.PositiveInt, Metavar: "N", Help: "link against revision N (a section head may lack, e.g. from another branch)"}}},
 			{Name: "unlink", Help: "remove a task's links to a section", Run: Handler(specUnlink),
 				Args: []argp.Arg{{Name: "section"}, {Name: "task"}}, Flags: []argp.Flag{{Long: "--kind", Choices: store.SpecLinkKinds}}},
 			{Name: "coverage", Help: "sections with text that no task implements", Run: Handler(specCoverage), Args: []argp.Arg{{Name: "spec"}}},
@@ -169,7 +198,21 @@ func specAdd(c *Ctx) error {
 	if err != nil {
 		return err
 	}
-	res, err := c.S.AddSpec(store.SpecAddInput{File: c.Str("file"), Slug: c.Str("slug"), Title: c.Str("title"), Project: project})
+	in := store.SpecAddInput{File: c.Str("file"), Slug: c.Str("slug"), Title: c.Str("title"), Project: project}
+	if c.Bool("stored") {
+		if c.Has("slug") {
+			return errs.Usage("with --stored the argument is the slug; drop --slug")
+		}
+		in = store.SpecAddInput{Slug: c.Str("file"), Title: c.Str("title"), Project: project, Stored: true}
+		if c.Has("from") {
+			if in.Body, err = c.readSpecInput(c.Str("from")); err != nil {
+				return err
+			}
+		}
+	} else if c.Has("from") {
+		return errs.Usage("--from goes with --stored; a file spec is read from its file")
+	}
+	res, err := c.S.AddSpec(in)
 	if err != nil {
 		return err
 	}
@@ -188,8 +231,58 @@ func specAdd(c *Ctx) error {
 		c.println(res.Spec.Str("slug"))
 		return nil
 	}
+	if in.Stored {
+		c.printf("%s  v1  %d sections indexed, stored in agtrack (no file)\n", res.Spec.Str("slug"), res.Sections)
+		return nil
+	}
 	c.printf("%s  v1  %d sections indexed, 0 anchors written (%s unmodified)\n", res.Spec.Str("slug"), res.Sections, res.File)
+	if res.Spec.Get("uncommitted") == true {
+		c.warnf("imported the working copy of %s, which is not committed: v1 is marked uncommitted", res.File)
+	}
 	return nil
+}
+
+// readSpecInput reads a spec's text from a file or, for "-", stdin, never
+// more than one byte past the revision cap (the store reports the size).
+func (c *Ctx) readSpecInput(from string) ([]byte, error) {
+	var r io.Reader
+	if from == "-" {
+		r = c.stdin()
+	} else {
+		f, err := os.Open(from)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, errs.NotFound("file", from, "file not found: %s", from)
+			}
+			return nil, errs.New("cannot read %s: %v", from, err)
+		}
+		defer f.Close()
+		r = f
+	}
+	b, err := io.ReadAll(io.LimitReader(r, store.MaxSpecBytes+1))
+	if err != nil {
+		return nil, errs.New("cannot read %s: %v", from, err)
+	}
+	if len(b) > store.MaxSpecBytes {
+		return nil, errs.New("%s is over 4 MiB; a spec revision is limited to %d bytes", from, store.MaxSpecBytes)
+	}
+	return b, nil
+}
+
+// revLabel is "v7", or "v7 (uncommitted, feat/x)" when the revision was
+// imported from an uncommitted file or names its branch.
+func revLabel(n int64, uncommitted bool, branch any) string {
+	var tags []string
+	if uncommitted {
+		tags = append(tags, "uncommitted")
+	}
+	if b, ok := branch.(string); ok && b != "" {
+		tags = append(tags, b)
+	}
+	if len(tags) == 0 {
+		return fmt.Sprintf("v%d", n)
+	}
+	return fmt.Sprintf("v%d (%s)", n, strings.Join(tags, ", "))
 }
 
 func nonNilS(s []string) []string {
@@ -204,7 +297,14 @@ func specSync(c *Ctx) error {
 	if err != nil {
 		return err
 	}
-	res, err := c.S.SyncSpec(sp.Int("id"), store.SpecSyncInput{DryRun: c.Bool("dry_run"), Force: c.Bool("force"), Strict: c.Bool("strict"), RepoRoot: cwdRoot()})
+	in := store.SpecSyncInput{DryRun: c.Bool("dry_run"), Strict: c.Bool("strict"), RepoRoot: cwdRoot()}
+	if c.Has("from") {
+		if in.From, err = c.readSpecInput(c.Str("from")); err != nil {
+			return err
+		}
+		in.HasFrom = true
+	}
+	res, err := c.S.SyncSpec(sp.Int("id"), in)
 	if err != nil {
 		if e, ok := errs.As(err); ok && c.Bool("strict") && !c.structured() {
 			if lines, ok := e.Extra["changes"].([]*row.Row); ok {
@@ -228,7 +328,14 @@ func specSync(c *Ctx) error {
 		if res.Counts != nil {
 			obj.Set("counts", res.Counts)
 		}
+		if res.Spec != nil {
+			obj.Set("uncommitted", res.Spec.Get("uncommitted"))
+			obj.Set("git_branch", res.Spec.Get("git_branch"))
+		}
 		return c.emitObject(obj)
+	}
+	if res.Changed && !c.Bool("dry_run") && res.Spec != nil && res.Spec.Get("uncommitted") == true {
+		defer c.warnf("v%d is marked uncommitted: %s differs from what is committed", res.Version, res.File)
 	}
 	switch {
 	case res.Restored > 0:
@@ -346,12 +453,33 @@ func specStatus(c *Ctx) error {
 	if c.structured() {
 		return c.emitObject(rows)
 	}
-	w1, w2 := 0, 0
-	for _, r := range rows {
-		w1, w2 = max(w1, len(r.Str("slug"))), max(w2, len(r.Str("source_path")))
+	w1, w2, w3 := 0, 0, 0
+	src := func(r *row.Row) string {
+		if r.Str("storage") == "stored" {
+			return "(stored)"
+		}
+		return r.Str("source_path")
 	}
 	for _, r := range rows {
-		c.printf("%s  %s  v%d  %s\n", pad(r.Str("slug"), w1), pad(r.Str("source_path"), w2), r.Int("revision"), r.Str("state"))
+		w1, w2 = max(w1, len(r.Str("slug"))), max(w2, len(src(r)))
+		w3 = max(w3, len(revLabel(r.Int("revision"), r.Get("uncommitted") == true, nil)))
+	}
+	for _, r := range rows {
+		line := fmt.Sprintf("%s  %s  %s  %s", pad(r.Str("slug"), w1), pad(src(r), w2),
+			pad(revLabel(r.Int("revision"), r.Get("uncommitted") == true, nil), w3), r.Str("state"))
+		if b := r.Str("git_branch"); b != "" {
+			line += "  on " + b
+		}
+		if a, ok := r.Get("approved").(int64); ok {
+			line += fmt.Sprintf("  approved v%d", a)
+			if r.Get("approved_uncommitted") == true {
+				line += " (uncommitted)"
+			}
+			if r.Get("approval_stale") == true {
+				line += " (stale)"
+			}
+		}
+		c.println(line)
 	}
 	return nil
 }
@@ -364,9 +492,15 @@ func specLs(c *Ctx) error {
 			return err
 		}
 	}
-	rows, err := c.S.ListSpecs(project, c.Context)
+	all, err := c.S.ListSpecs(project, c.Context)
 	if err != nil {
 		return err
+	}
+	rows := []*row.Row{}
+	for _, r := range all {
+		if st := r.Str("status"); c.Bool("all") || (st != "superseded" && st != "archived") {
+			rows = append(rows, r)
+		}
 	}
 	return c.emit(rows, "spec", len(rows))
 }
@@ -397,11 +531,18 @@ func specToc(c *Ctx) error {
 			}
 		}
 	}
-	rev := sp.Int("revision")
+	label := revLabel(sp.Int("revision"), sp.Get("uncommitted") == true, nil)
 	if sr.Version > 0 {
-		rev = int64(sr.Version)
+		label = fmt.Sprintf("v%d", sr.Version)
 	}
-	c.printf("%s  %s  v%d  (%s, %s)\n", sp.Str("slug"), sp.Str("title"), rev, sp.Str("source_path"), state)
+	source := sp.Str("source_path")
+	if sp.Str("storage") == "stored" {
+		source, state = "stored in agtrack", "no file"
+	}
+	if st := sp.Str("status"); st == "superseded" || st == "archived" {
+		state += ", " + st
+	}
+	c.printf("%s  %s  %s  (%s, %s)\n", sp.Str("slug"), sp.Str("title"), label, source, state)
 	ws, wn, wh := 0, 0, 0
 	for _, r := range rows {
 		ws = max(ws, 2*int(r.Int("depth"))+len(r.Str("slug")))
@@ -665,11 +806,22 @@ func specShowSpec(c *Ctx, sr store.SpecRef) error {
 		obj.Set("approved", a.Get("revision"))
 		obj.Set("approval_stale", stale)
 	}
-	secs := []render.Section{{Label: "spec", Value: obj.Str("ref")}, {Label: "title", Value: obj.Get("title")}, {Label: "status", Value: obj.Str("status")},
-		{Label: "revision", Value: obj.Int("revision")}, {Label: "sha", Value: obj.Str("sha")}, {Label: "source", Value: obj.Get("source_path")},
+	status := obj.Str("status")
+	if succ, ok := obj.Get("superseded_by").(string); ok {
+		status += " by " + succ
+	}
+	source := obj.Get("source_path")
+	if obj.Str("storage") == "stored" {
+		source = "stored in agtrack"
+	}
+	secs := []render.Section{{Label: "spec", Value: obj.Str("ref")}, {Label: "title", Value: obj.Get("title")}, {Label: "status", Value: status},
+		{Label: "revision", Value: revLabel(obj.Int("revision"), obj.Get("uncommitted") == true, obj.Get("git_branch"))}, {Label: "sha", Value: obj.Str("sha")}, {Label: "source", Value: source},
 		{Label: "sections", Value: obj.Int("sections")}, {Label: "open notes", Value: open}}
 	if a != nil {
 		txt := fmt.Sprintf("v%v by %v", a.Get("revision"), strOr(a.Get("by")))
+		if a.Get("uncommitted") == true {
+			txt += " (uncommitted)"
+		}
 		if stale {
 			txt += " (stale)"
 		}
@@ -978,7 +1130,7 @@ func specLink(c *Ctx) error {
 	if c.Bool("subtree") {
 		scope = "subtree"
 	}
-	link, pinned, write, err := c.S.SpecLink(c.Str("section"), c.Context, task.Int("id"), c.Str("kind"), scope, cwdRoot())
+	link, pinned, write, err := c.S.SpecLinkAt(c.Str("section"), c.Context, task.Int("id"), c.Str("kind"), scope, cwdRoot(), c.Int("rev"))
 	if err != nil {
 		return err
 	}
@@ -990,7 +1142,11 @@ func specLink(c *Ctx) error {
 			modified = true
 		}
 	}
-	text := fmt.Sprintf("linked #%d to %s#%s (%s, agreed v%v)", task.Int("id"), link.Str("spec"), link.Str("section"), link.Str("kind"), link.Get("agreed_revision"))
+	section := link.Str("section")
+	if section == "" {
+		section = link.Str("anchor")
+	}
+	text := fmt.Sprintf("linked #%d to %s#%s (%s, agreed v%v)", task.Int("id"), link.Str("spec"), section, link.Str("kind"), link.Get("agreed_revision"))
 	if err := c.mutated(text, link); err != nil {
 		return err
 	}
@@ -998,6 +1154,14 @@ func specLink(c *Ctx) error {
 		c.pinnedLine(pinned, write.Rel, modified)
 	} else {
 		c.pinnedLine(pinned, "", false)
+	}
+	if link.Get("section") == nil && !c.structured() {
+		// Linked against an older revision: the head does not have the section.
+		hint := "`agtrack spec stale` reports it until the head contains the section"
+		if write == nil {
+			hint = fmt.Sprintf("this checkout's file does not carry it: add `<!-- agtrack:id %s -->` above its heading where it does, then sync; ", link.Str("anchor")) + hint
+		}
+		c.warnf("the head revision does not contain this section; %s", hint)
 	}
 	return nil
 }
@@ -1088,6 +1252,11 @@ func specStale(c *Ctx) error {
 			}
 			if r.Str("anchor_state") != "live" {
 				state = r.Str("anchor_state")
+			}
+			// Linked on a branch whose revision is not the head: drift until
+			// the head contains the section (section 12).
+			if ab, hb := r.Str("agreed_branch"), r.Str("head_branch"); r.Get("in_head") == false && ab != "" && ab != hb {
+				state = fmt.Sprintf("not in head (section from %s)", ab)
 			}
 		}
 		agreed := fmt.Sprintf("agreed v%d (%s)", r.Int("agreed_revision"), r.Str("agreed_sha"))
@@ -1267,6 +1436,158 @@ func specRender(c *Ctx) error {
 		return err
 	}
 	return c.emitObject(model)
+}
+
+// --- export / mv / relocate / retire --------------------------------------------------------------
+
+func specExport(c *Ctx) error {
+	sr, err := store.ParseSpecRef(c.Str("spec"))
+	if err != nil {
+		return err
+	}
+	rev := c.Int("rev")
+	if rev == 0 {
+		rev = sr.Version
+	} else if sr.Version != 0 && sr.Version != rev {
+		return errs.Usage("%s names v%d but --rev is %d", c.Str("spec"), sr.Version, rev)
+	}
+	sp, err := c.spec("spec")
+	if err != nil {
+		return err
+	}
+	slug, n, body, err := c.S.SpecExport(sp.Int("id"), rev, !c.Bool("no_pins"))
+	if err != nil {
+		return err
+	}
+	if !c.Has("output") {
+		if c.Bool("force") {
+			return errs.Usage("--force goes with -o FILE")
+		}
+		_, err := c.Out.Write(body)
+		return err
+	}
+	path, err := filepath.Abs(c.Str("output"))
+	if err != nil {
+		return errs.New("invalid path %s: %v", c.Str("output"), err)
+	}
+	if err := writeFileNew(path, body, c.Bool("force")); err != nil {
+		return err
+	}
+	return c.mutated(fmt.Sprintf("wrote %s v%d to %s (%s)", slug, n, path, plural(int64(len(body)), "byte", "bytes")),
+		row.Of("spec", slug, "revision", n, "file", path, "bytes", int64(len(body)), "pins", !c.Bool("no_pins")))
+}
+
+// writeFileNew writes data to path, refusing an existing file unless force.
+func writeFileNew(path string, data []byte, force bool) error {
+	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	if force {
+		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	}
+	f, err := os.OpenFile(path, flags, 0o644)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return errs.Conflict("%s already exists; pass --force to overwrite it", path)
+		}
+		return errs.New("cannot write %s: %v", path, err)
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return errs.New("cannot write %s: %v", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return errs.New("cannot write %s: %v", path, err)
+	}
+	return nil
+}
+
+func specMv(c *Ctx) error {
+	sp, err := c.spec("spec")
+	if err != nil {
+		return err
+	}
+	in := store.SpecMoveInput{Path: c.Str("path"), RepoRoot: c.Str("repo_root"), ToStored: c.Bool("stored"), Force: c.Bool("force"), Slug: c.Str("slug")}
+	if c.Has("project") {
+		if in.Project, err = c.resolveProject(c.Str("project"), true); err != nil {
+			return err
+		}
+	}
+	out, err := c.S.SpecMove(sp.Int("id"), in)
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf("moved %s: %s -> %s", out.Str("ref"), out.Str("from"), out.Str("to"))
+	if out.Get("wrote_file") == true {
+		text += " (file written)"
+	}
+	if n, ok := out.Get("imported").(int64); ok {
+		text += fmt.Sprintf("; the file differs from head, imported as v%d", n)
+	}
+	return c.mutated(text, out)
+}
+
+func specRelocate(c *Ctx) error {
+	if !c.Has("from_root") || !c.Has("to_root") {
+		return errs.Usage("spec relocate needs --from-root OLD and --to-root NEW")
+	}
+	rows, err := c.S.SpecRelocate(c.Str("from_root"), c.Str("to_root"))
+	if err != nil {
+		return err
+	}
+	if c.structured() {
+		return c.emitObject(rows)
+	}
+	if len(rows) == 0 {
+		c.printf("no spec is recorded under %s\n", c.Str("from_root"))
+		return nil
+	}
+	for _, r := range rows {
+		line := fmt.Sprintf("%s  %s -> %s", r.Str("ref"), r.Str("from"), r.Str("to"))
+		if r.Get("file_exists") != true {
+			line += "  (file not found there)"
+		}
+		c.println(line)
+	}
+	return nil
+}
+
+func specRetire(c *Ctx) error {
+	sp, err := c.spec("spec")
+	if err != nil {
+		return err
+	}
+	var succ int64
+	if c.Has("superseded_by") {
+		s, err := c.S.ResolveSpec(c.Str("superseded_by"), c.Context)
+		if err != nil {
+			return err
+		}
+		succ = s.Int("id")
+	}
+	out, err := c.S.SpecRetire(sp.Int("id"), succ, c.Str("note"))
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf("%s is %s", out.Str("ref"), out.Str("status"))
+	if s, ok := out.Get("superseded_by").(string); ok {
+		text += " by " + s
+	}
+	return c.mutated(text+"; hidden from spec ls (--all shows it), writes refused", out)
+}
+
+func specUnretire(c *Ctx) error {
+	sp, err := c.spec("spec")
+	if err != nil {
+		return err
+	}
+	out, changed, err := c.S.SpecUnretire(sp.Int("id"))
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf("%s is %s again", out.Str("ref"), out.Str("status"))
+	if !changed {
+		text = fmt.Sprintf("%s is not retired (%s)", out.Str("ref"), out.Str("status"))
+	}
+	return c.mutated(text, out)
 }
 
 // --- review loop ------------------------------------------------------------------------------------

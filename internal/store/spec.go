@@ -141,18 +141,33 @@ func (s *Store) specRef(sp *row.Row) string {
 func (s *Store) specInfo(sp *row.Row) *row.Row {
 	out := row.Of("id", sp.Int("id"), "slug", sp.Str("slug"), "ref", s.specRef(sp), "title", sp.Get("title"),
 		"status", sp.Str("status"), "source_path", sp.Get("source_path"), "repo_root", sp.Get("repo_root"))
-	revision, sha := int64(0), ""
+	revision, sha, uncommitted, branch := int64(0), "", false, any(nil)
 	if h := s.headVersion(sp); h != nil {
-		revision, sha = h.Int("n"), h.Str("sha256")
+		revision, sha, uncommitted, branch = h.Int("n"), h.Str("sha256"), h.Int("uncommitted") == 1, h.Get("git_branch")
 	}
+	out.Set("uncommitted", uncommitted)
+	out.Set("git_branch", branch)
 	p := s.one("SELECT * FROM projects WHERE id = ?", sp.Int("project_id"))
 	out.Set("revision", revision)
 	out.Set("sha", sha)
 	out.Set("project", s.shortPath(projectRow(p)))
 	out.Set("project_id", sp.Int("project_id"))
+	out.Set("storage", sp.Str("storage"))
+	out.Set("superseded_by", s.successorRef(sp))
 	out.Set("created_at", sp.Str("created_at"))
 	out.Set("updated_at", sp.Str("updated_at"))
 	return out
+}
+
+// successorRef is the ref of the spec that supersedes sp, or nil.
+func (s *Store) successorRef(sp *row.Row) any {
+	if sp.IsNull("superseded_by") {
+		return nil
+	}
+	if succ := s.one("SELECT * FROM specs WHERE id = ?", sp.Int("superseded_by")); succ != nil {
+		return s.specRef(succ)
+	}
+	return nil
 }
 
 func (s *Store) specByID(id int64) *row.Row {
@@ -346,7 +361,13 @@ func GitToplevel(dir string) string {
 	return realPath(top)
 }
 
-type gitMeta struct{ commit, blob string }
+// gitMeta is what a revision records about its file in git: commit and blob
+// only when the file is clean at HEAD, the branch checked out (none when
+// detached), and whether the imported text differs from what is committed.
+type gitMeta struct {
+	commit, blob, branch string
+	uncommitted          bool
+}
 
 func isGitRepo(root string) bool {
 	_, ok := gitOut(root, "rev-parse", "--git-dir")
@@ -354,21 +375,70 @@ func isGitRepo(root string) bool {
 }
 
 // gitState reports whether rel has uncommitted changes (untracked counts),
-// and when clean, the commit and blob it matches.
+// and when clean, the commit and blob it matches. The branch is recorded
+// either way (section 12 of docs/improvements-2026-12.md).
 func gitState(root, rel string) (dirty bool, meta gitMeta) {
 	if !isGitRepo(root) {
 		return false, meta
+	}
+	if b, ok := gitOut(root, "symbolic-ref", "--quiet", "--short", "HEAD"); ok {
+		meta.branch = b
 	}
 	st, ok := gitOut(root, "status", "--porcelain", "--", rel)
 	if !ok {
 		return false, meta
 	}
 	if strings.TrimSpace(st) != "" {
+		meta.uncommitted = true
 		return true, meta
 	}
 	meta.commit, _ = gitOut(root, "rev-parse", "HEAD")
 	meta.blob, _ = gitOut(root, "rev-parse", "HEAD:"+rel)
 	return false, meta
+}
+
+// MaxSpecBytes caps one revision body, stored and file specs alike.
+const MaxSpecBytes = 4 << 20
+
+func checkSpecSize(n int, what string) {
+	if n > MaxSpecBytes {
+		fail(errs.New("%s is %d bytes; a spec revision is limited to 4 MiB (%d bytes)", what, n, MaxSpecBytes))
+	}
+}
+
+// requireCommit is config spec.require_commit: refuse uncommitted imports
+// and approvals, as agtrack did before 2.2.
+func (s *Store) requireCommit() bool {
+	v, ok := s.getMeta("config:spec.require_commit")
+	return ok && v == "true"
+}
+
+func (s *Store) isStored(sp *row.Row) bool { return sp.Str("storage") == "stored" }
+
+// retired reports whether a spec is superseded or archived.
+func retired(sp *row.Row) bool {
+	st := sp.Str("status")
+	return st == "superseded" || st == "archived"
+}
+
+// refuseRetired fails a write to a retired spec with exit 4, naming the
+// successor when there is one. Reads stay allowed.
+func (s *Store) refuseRetired(sp *row.Row) {
+	if !retired(sp) {
+		return
+	}
+	msg := fmt.Sprintf("spec %s is %s and read-only", sp.Str("slug"), sp.Str("status"))
+	extra := map[string]any{"status": sp.Str("status")}
+	if !sp.IsNull("superseded_by") {
+		if succ := s.one("SELECT * FROM specs WHERE id = ?", sp.Int("superseded_by")); succ != nil {
+			ref := s.specRef(succ)
+			msg = fmt.Sprintf("spec %s is superseded by %s; write to %s instead", sp.Str("slug"), ref, ref)
+			extra["superseded_by"] = ref
+		}
+	}
+	e := errs.Conflict("%s (`agtrack spec unretire %s` makes it writable again)", msg, sp.Str("slug"))
+	e.Entity, e.Ref, e.Extra = "spec", sp.Str("slug"), extra
+	fail(e)
 }
 
 // specFile is where a spec's source lives: under repoRoot (the caller's
@@ -442,6 +512,9 @@ func committedBlob(root, rel string) ([]byte, bool) {
 }
 
 func readFile(path string) []byte {
+	if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
+		checkSpecSize(int(fi.Size()), path)
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -641,8 +714,14 @@ func (s *Store) writeVersion(sp *row.Row, head *row.Row, p *plan, meta gitMeta, 
 	if doc.FrontMatter != nil {
 		fm = doc.FrontMatter.Raw
 	}
-	vid := s.insert("INSERT INTO spec_versions (spec_id, n, sha256, git_blob, git_commit, body, front_matter, parser_version, imported_at, actor) VALUES (?,?,?,?,?,?,?,?,?,?)",
-		sp.Int("id"), n, doc.SHA, nullable(meta.blob), nullable(meta.commit), string(doc.Text), fm, spec.ParserVersion, now, nullable(s.Actor))
+	checkSpecSize(len(doc.Text), "the spec text")
+	uncommitted := int64(0)
+	if meta.uncommitted {
+		uncommitted = 1
+	}
+	vid := s.insert("INSERT INTO spec_versions (spec_id, n, sha256, git_blob, git_commit, body, front_matter, parser_version, imported_at, actor, uncommitted, git_branch) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+		sp.Int("id"), n, doc.SHA, nullable(meta.blob), nullable(meta.commit), string(doc.Text), fm, spec.ParserVersion, now, nullable(s.Actor),
+		uncommitted, nullable(meta.branch))
 	ids := map[int]int64{}
 	for i := range doc.Sections {
 		sec := &doc.Sections[i]
@@ -762,32 +841,62 @@ func (s *Store) driftEvents(sp *row.Row, from, to *row.Row) {
 
 // --- add / sync / status ---------------------------------------------------------------
 
-// SpecAddInput are the inputs of AddSpec.
+// SpecAddInput are the inputs of AddSpec. A stored spec (Stored) has no
+// file: its text is Body, or a one-line title heading when Body is nil.
 type SpecAddInput struct {
 	File, Slug, Title string
 	Project           *row.Row
+	Stored            bool
+	Body              []byte
 }
 
-// AddSpec imports a markdown file as v1 of a new spec. The file is never
-// modified: zero anchors are written.
+// AddSpec imports a markdown file as v1 of a new spec, or creates a stored
+// spec. The file is never modified: zero anchors are written. The working
+// copy is imported as it is; a file that differs from HEAD makes an
+// uncommitted revision (refused under spec.require_commit).
 func (s *Store) AddSpec(in SpecAddInput) (res *ImportResult, err error) {
 	defer guard(&err)
-	src := readFile(in.File)
+	var src []byte
+	var root, rel any
+	var meta gitMeta
+	storage, slug, label := "file", in.Slug, ""
+	if in.Stored {
+		storage = "stored"
+		if slug == "" {
+			fail(errs.Usage("a stored spec needs a slug: agtrack spec add --stored <slug> -p <project>"))
+		}
+		src = in.Body
+		if src == nil {
+			t := in.Title
+			if t == "" {
+				t = slug
+			}
+			src = []byte("# " + t + "\n")
+		}
+		checkSpecSize(len(src), "the spec text")
+		label = "stored"
+	} else {
+		src = readFile(in.File)
+		if slug == "" {
+			base := filepath.Base(in.File)
+			slug = strings.TrimSuffix(base, filepath.Ext(base))
+		}
+		r, l, _ := locate(in.File)
+		root, rel, label = r, l, l
+		var dirty bool
+		dirty, meta = gitState(r, l)
+		if dirty && s.requireCommit() {
+			fail(errs.Conflict("%s has uncommitted changes; commit it first (spec.require_commit is true)", l))
+		}
+	}
 	doc, e := spec.Parse(src)
 	if e != nil {
 		fail(e)
-	}
-	slug := in.Slug
-	if slug == "" {
-		base := filepath.Base(in.File)
-		slug = strings.TrimSuffix(base, filepath.Ext(base))
 	}
 	slug, e = refs.Slugify(slug)
 	if e != nil {
 		fail(e)
 	}
-	root, rel, _ := locate(in.File)
-	_, meta := gitState(root, rel)
 	status := "draft"
 	if doc.FrontMatter != nil {
 		for _, st := range SpecStatuses {
@@ -800,44 +909,59 @@ func (s *Store) AddSpec(in SpecAddInput) (res *ImportResult, err error) {
 	if title == "" {
 		title = doc.Title
 	}
-	res = &ImportResult{Changed: true, Version: 1, File: rel, SHA: doc.SHA, Warnings: doc.Warnings, Sections: len(doc.Sections)}
+	res = &ImportResult{Changed: true, Version: 1, File: label, SHA: doc.SHA, Warnings: doc.Warnings, Sections: len(doc.Sections)}
 	s.tx(func() {
 		if s.one("SELECT id FROM specs WHERE project_id = ? AND slug = ?", in.Project.Int("id"), slug) != nil {
 			fail(errs.Conflict("spec already exists: %s/%s", s.shortPath(in.Project), slug))
 		}
 		now := refs.NowISO()
-		id := s.insert("INSERT INTO specs (uid, project_id, slug, title, source_path, repo_root, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-			NewUID(), in.Project.Int("id"), slug, nullable(title), rel, root, status, now, now)
+		id := s.insert("INSERT INTO specs (uid, project_id, slug, title, source_path, repo_root, status, storage, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+			NewUID(), in.Project.Int("id"), slug, nullable(title), rel, root, status, storage, now, now)
 		sp := s.one("SELECT * FROM specs WHERE id = ?", id)
 		p := s.planImport(sp, nil, doc)
 		s.writeVersion(sp, nil, p, meta, now)
-		s.event("spec", id, "spec-added", fmt.Sprintf("%s v1 (%s, %d sections)", slug, rel, len(doc.Sections)), 0, in.Project.Int("id"), now)
+		s.event("spec", id, "spec-added", fmt.Sprintf("%s v1 (%s, %d sections)", slug, label, len(doc.Sections)), 0, in.Project.Int("id"), now)
 		res.Counts = p.counts
 		res.Spec = s.specInfo(s.one("SELECT * FROM specs WHERE id = ?", id))
 	})
 	return res, nil
 }
 
-// SpecSyncInput are the inputs of SyncSpec.
+// SpecSyncInput are the inputs of SyncSpec. From is the new text of a
+// stored spec (`spec sync --from`, HasFrom set); file specs read their file.
 type SpecSyncInput struct {
-	DryRun, Force, Strict bool
-	RepoRoot              string // cwd's git toplevel, to find the file in this worktree
+	DryRun, Strict bool
+	RepoRoot       string // cwd's git toplevel, to find the file in this worktree
+	From           []byte
+	HasFrom        bool
 }
 
-// SyncSpec re-imports a spec's file. Identical content is a no-op; anything
-// else becomes the next version, reconciled against head (design §5.4).
+// SyncSpec re-imports a spec's file (or a stored spec's new text). Identical
+// content is a no-op; anything else becomes the next version, reconciled
+// against head (design §5.4). The working copy is imported committed or
+// not; spec.require_commit restores the refusal of a dirty file.
 func (s *Store) SyncSpec(specID int64, in SpecSyncInput) (res *ImportResult, err error) {
 	defer guard(&err)
 	sp := s.specByID(specID)
+	s.refuseRetired(sp)
+	if s.isStored(sp) {
+		if !in.HasFrom {
+			fail(errs.Usage("spec %s is stored in agtrack and has no file: pass --from FILE (or - for stdin)", sp.Str("slug")))
+		}
+		checkSpecSize(len(in.From), "the spec text")
+		res = &ImportResult{File: "stored", SHA: spec.SHA(in.From)}
+		return s.importRevision(sp, in, in.From, gitMeta{}, res), nil
+	}
+	if in.HasFrom {
+		fail(errs.Usage("--from is for stored specs; %s is read from %s: edit the file and run spec sync", sp.Str("slug"), sp.Str("source_path")))
+	}
 	root, path := s.specFile(sp, in.RepoRoot)
 	rel := sp.Str("source_path")
 	src := readFile(path)
 	head := s.headVersion(sp)
 	res = &ImportResult{File: rel, SHA: spec.SHA(src), Path: path, Root: root}
-	if head != nil {
-		res.Base, res.BaseSHA, res.Version = head.Int("n"), head.Str("sha256"), head.Int("n")
-	}
 	if head != nil && res.SHA == head.Str("sha256") {
+		res.Base, res.BaseSHA, res.Version = head.Int("n"), head.Str("sha256"), head.Int("n")
 		res.Spec = s.specInfo(sp)
 		return res, nil
 	}
@@ -851,14 +975,30 @@ func (s *Store) SyncSpec(specID int64, in SpecSyncInput) (res *ImportResult, err
 			if e := spec.WriteFileAtomic(path, fixed, res.SHA); e != nil {
 				fail(e)
 			}
+			res.Base, res.BaseSHA, res.Version = head.Int("n"), head.Str("sha256"), head.Int("n")
 			res.Restored, res.SHA = n, head.Str("sha256")
 			res.Spec = s.specInfo(sp)
 			return res, nil
 		}
 	}
 	dirty, meta := gitState(root, rel)
-	if dirty && !in.Force && !in.DryRun {
-		fail(errs.Conflict("%s has uncommitted changes; commit it first, or pass --force to import the working copy", rel))
+	if dirty && !in.DryRun && s.requireCommit() {
+		fail(errs.Conflict("%s has uncommitted changes; commit it first (spec.require_commit is true)", rel))
+	}
+	return s.importRevision(sp, in, src, meta, res), nil
+}
+
+// importRevision parses src and publishes it as the spec's next revision,
+// reconciled against head (or reports what would change, for a dry run).
+func (s *Store) importRevision(sp *row.Row, in SpecSyncInput, src []byte, meta gitMeta, res *ImportResult) *ImportResult {
+	specID := sp.Int("id")
+	head := s.headVersion(sp)
+	if head != nil {
+		res.Base, res.BaseSHA, res.Version = head.Int("n"), head.Str("sha256"), head.Int("n")
+	}
+	if head != nil && res.SHA == head.Str("sha256") {
+		res.Spec = s.specInfo(sp)
+		return res
 	}
 	doc, e := spec.Parse(src)
 	if e != nil {
@@ -893,7 +1033,7 @@ func (s *Store) SyncSpec(specID int64, in SpecSyncInput) (res *ImportResult, err
 		e.Extra = map[string]any{"changes": res.Lines}
 		fail(e)
 	}
-	return res, nil
+	return res
 }
 
 func countsText(c *row.Row) string {
@@ -963,25 +1103,47 @@ func (s *Store) ListSpecs(project *row.Row, context string) (out []*row.Row, err
 	return out, nil
 }
 
-// SpecStatus compares each spec's file with its head (design §5.8).
+// SpecStatus compares each spec's file with its head (design §5.8). Retired
+// specs are left out; a stored spec has no file and reports "stored".
 func (s *Store) SpecStatus(project *row.Row, context, repoRoot string) (out []*row.Row, err error) {
 	defer guard(&err)
 	list, _ := s.ListSpecs(project, context)
 	out = []*row.Row{}
 	for _, info := range list {
 		sp := s.specByID(info.Int("id"))
-		root, path := s.specFile(sp, repoRoot)
-		state := "clean"
-		if b, e := os.ReadFile(path); e != nil {
-			state = "missing: file not found"
-		} else if spec.SHA(b) != info.Str("sha") {
-			state = "drift: file is ahead"
-			if dirty, _ := gitState(root, sp.Str("source_path")); dirty {
-				state += " (uncommitted)"
+		if retired(sp) {
+			continue
+		}
+		state, file := "stored", any(nil)
+		if !s.isStored(sp) {
+			root, path := s.specFile(sp, repoRoot)
+			file, state = path, "clean"
+			if b, e := os.ReadFile(path); e != nil {
+				state = "missing: file not found"
+			} else if spec.SHA(b) != info.Str("sha") {
+				state = "drift: file is ahead"
+				if dirty, _ := gitState(root, sp.Str("source_path")); dirty {
+					state += " (uncommitted)"
+				}
 			}
 		}
-		out = append(out, row.Of("slug", info.Str("slug"), "ref", info.Str("ref"), "source_path", info.Get("source_path"),
-			"revision", info.Int("revision"), "state", state, "file", path))
+		r := row.Of("slug", info.Str("slug"), "ref", info.Str("ref"), "source_path", info.Get("source_path"),
+			"revision", info.Int("revision"), "state", state, "file", file, "storage", sp.Str("storage"))
+		uncommitted, branch := false, any(nil)
+		if h := s.headVersion(sp); h != nil {
+			uncommitted, branch = h.Int("uncommitted") == 1, h.Get("git_branch")
+		}
+		r.Set("uncommitted", uncommitted)
+		r.Set("git_branch", branch)
+		var approved any
+		approvedUncommitted, stale := false, false
+		if a := s.latestApproval(sp); a != nil {
+			approved, approvedUncommitted, stale = a.Get("revision"), a.Get("uncommitted") == true, s.approvalStale(sp, a)
+		}
+		r.Set("approved", approved)
+		r.Set("approved_uncommitted", approvedUncommitted)
+		r.Set("approval_stale", stale)
+		out = append(out, r)
 	}
 	return out, nil
 }

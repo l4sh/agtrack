@@ -624,6 +624,7 @@ var configKeys = map[string]configKey{
 	"git.auto":              {def: "true", allowed: boolValues, fold: true},
 	"pin.ttl":               {def: "12h", check: pinTTL},
 	"project.unlinked_repo": {def: "warn", allowed: []string{"warn", "refuse"}, fold: true},
+	"spec.require_commit":   {def: "false", allowed: boolValues, fold: true},
 }
 
 // pinTTL validates config pin.ttl: 0 (never expire) or 30m, 12h, 2d.
@@ -636,9 +637,9 @@ func pinTTL(v string) (string, error) {
 }
 
 // configOrder is the order `config get` lists settings in.
-var configOrder = []string{"review.release", "actor.strict", "actor.required", "rules.approvers", "next.stale_days", "lessons.stale_days", "git.auto", "pin.ttl", "project.unlinked_repo"}
+var configOrder = []string{"review.release", "actor.strict", "actor.required", "rules.approvers", "next.stale_days", "lessons.stale_days", "git.auto", "pin.ttl", "project.unlinked_repo", "spec.require_commit"}
 
-const configKnown = "review.release, actor.strict, actor.required, rules.approvers, next.stale_days, lessons.stale_days, git.auto, pin.ttl, project.unlinked_repo"
+const configKnown = "review.release, actor.strict, actor.required, rules.approvers, next.stale_days, lessons.stale_days, git.auto, pin.ttl, project.unlinked_repo, spec.require_commit"
 
 func configGet(c *Ctx) error {
 	keys := []string{c.Str("key")}

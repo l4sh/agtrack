@@ -489,6 +489,7 @@ END`,
 // with ids kept.
 var migration5 = []string{
 	`ALTER TABLE specs ADD COLUMN storage TEXT NOT NULL DEFAULT 'file' CHECK(storage IN ('file','stored'))`,
+	`ALTER TABLE specs ADD COLUMN superseded_by INTEGER REFERENCES specs(id) ON DELETE SET NULL`,
 	`ALTER TABLE spec_versions ADD COLUMN uncommitted INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE spec_versions ADD COLUMN git_branch TEXT`,
 	`ALTER TABLE notes ADD COLUMN scope TEXT CHECK(scope IN ('quote','section','subtree','range','spec'))`,

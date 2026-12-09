@@ -245,7 +245,7 @@ func TestMigratesV4ToV5WithBackfill(t *testing.T) {
 		t.Errorf("merged evidence: %v", err)
 	}
 	for _, q := range []string{
-		"SELECT storage FROM specs",
+		"SELECT storage, superseded_by FROM specs",
 		"SELECT uncommitted, git_branch FROM spec_versions",
 		"SELECT scope, span_anchor_id, said_by, said_quote FROM notes",
 		"SELECT said_by FROM events",

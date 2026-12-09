@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/l4sh/agtrack/internal/errs"
@@ -94,10 +95,19 @@ func (s *Store) pinSection(sp, head, sec *row.Row, repoRoot string) *pinResult {
 		}
 	}
 	res.key = spec.MintKey(&mint, taken)
-	_, path := s.specFile(sp, repoRoot)
-	src := readFile(path)
-	if spec.SHA(src) != head.Str("sha256") {
-		fail(errs.Conflict("%s has changed since v%d; run `agtrack spec sync %s` first, then retry", sp.Str("source_path"), head.Int("n"), sp.Str("slug")))
+	// A stored spec's pins live in the store only: the pinned text is the
+	// next revision and nothing is written anywhere.
+	stored := s.isStored(sp)
+	var path string
+	var src []byte
+	if stored {
+		src = []byte(head.Str("body"))
+	} else {
+		_, path = s.specFile(sp, repoRoot)
+		src = readFile(path)
+		if spec.SHA(src) != head.Str("sha256") {
+			fail(errs.Conflict("%s has changed since v%d; run `agtrack spec sync %s` first, then retry", sp.Str("source_path"), head.Int("n"), sp.Str("slug")))
+		}
 	}
 	fdoc, e := spec.Parse(src)
 	if e != nil {
@@ -115,12 +125,16 @@ func (s *Store) pinSection(sp, head, sec *row.Row, repoRoot string) *pinResult {
 		fail(e)
 	}
 	p := s.planImport(sp, head, ndoc)
-	v := s.writeVersion(sp, head, p, gitMeta{}, now)
+	// The pin revision is the head plus one comment line: it keeps the
+	// head's branch and uncommitted state.
+	v := s.writeVersion(sp, head, p, gitMeta{branch: head.Str("git_branch"), uncommitted: head.Int("uncommitted") == 1}, now)
 	s.event("spec", sp.Int("id"), "spec-pinned", fmt.Sprintf("%s#%s pinned as %s (v%d)", sp.Str("slug"), sec.Str("path_slug"), res.key, v.Int("n")),
 		0, sp.Int("project_id"), now)
 	res.version = v
 	res.section = s.one(sectionCols+" WHERE s.version_id = ? AND s.anchor_id = ?", v.Int("id"), res.anchorID)
-	res.write = &FileWrite{Path: path, Rel: sp.Str("source_path"), Data: out, ExpectSHA: head.Str("sha256")}
+	if !stored {
+		res.write = &FileWrite{Path: path, Rel: sp.Str("source_path"), Data: out, ExpectSHA: head.Str("sha256")}
+	}
 	return res
 }
 
@@ -191,6 +205,7 @@ func (e *PinWriteError) Error() string {
 }
 
 func (s *Store) specAddNote(sp *row.Row, in SpecNoteInput) (*row.Row, string, *FileWrite) {
+	s.refuseRetired(sp)
 	body := strings.TrimSpace(in.Body)
 	if body == "" {
 		fail(errs.New("a note needs a body"))
@@ -362,6 +377,14 @@ var SpecLinkKinds = []string{"implements", "verifies", "documents", "blocked-by"
 // The returned FileWrite (pin write-back) must be applied by the caller once
 // its transaction commits.
 func (s *Store) SpecLink(sectionRef, context string, taskID int64, kind, scope, repoRoot string) (link *row.Row, pinned string, write *FileWrite, err error) {
+	return s.SpecLinkAt(sectionRef, context, taskID, kind, scope, repoRoot, 0)
+}
+
+// SpecLinkAt is SpecLink against revision rev (0 = the ref's own `@N`, else
+// head). A section that exists in rev but not at head is linked all the
+// same (docs/improvements-2026-12.md section 12): the link agrees to rev and
+// `spec stale` reports it until the head contains the section.
+func (s *Store) SpecLinkAt(sectionRef, context string, taskID int64, kind, scope, repoRoot string, rev int) (link *row.Row, pinned string, write *FileWrite, err error) {
 	defer guard(&err)
 	if kind == "" {
 		kind = "implements"
@@ -386,8 +409,19 @@ func (s *Store) SpecLink(sectionRef, context string, taskID int64, kind, scope, 
 			fail(errs.New("%s names a spec, not a section: use %s#<section>", sectionRef, sectionRef))
 		}
 		sp := s.resolveSpecRef(sr, context)
-		head, sec := s.oneSection(sp, sr.Section)
-		pr := s.pinSection(sp, head, sec, repoRoot)
+		s.refuseRetired(sp)
+		if rev == 0 {
+			rev = sr.Version
+		} else if sr.Version != 0 && sr.Version != rev {
+			fail(errs.Usage("%s names v%d but --rev is %d", sectionRef, sr.Version, rev))
+		}
+		var pr *pinResult
+		if head := s.versionN(sp, 0); rev == 0 || int64(rev) == head.Int("n") {
+			head, sec := s.oneSection(sp, sr.Section)
+			pr = s.pinSection(sp, head, sec, repoRoot)
+		} else {
+			pr = s.pinAtRevision(sp, s.versionN(sp, rev), sr.Section, repoRoot)
+		}
 		if pr.minted || pr.write != nil {
 			pinned = pr.key
 		}
@@ -405,6 +439,113 @@ func (s *Store) SpecLink(sectionRef, context string, taskID int64, kind, scope, 
 		link = s.linkRow(s.one("SELECT * FROM spec_task_links WHERE id = ?", id))
 	})
 	return link, pinned, write, nil
+}
+
+// pinAtRevision anchors a section of an older revision v for a link that
+// agrees to v. The section's anchor is reused when it has one; a section
+// also at head is pinned there; otherwise a new anchor is minted, orphaned
+// (it is not at head), and its pin comment is written into this checkout's
+// file when that file carries the section, so the next sync of that file
+// revives it.
+func (s *Store) pinAtRevision(sp, v *row.Row, ref, repoRoot string) *pinResult {
+	secs, _ := s.lookupSections(sp, v, ref)
+	if len(secs) != 1 {
+		var c []string
+		for _, x := range secs {
+			c = append(c, x.Str("path_slug"))
+		}
+		fail(&errs.Error{Code: errs.ExitError, Token: errs.TokAmbiguous, Entity: "section", Ref: ref,
+			Message: fmt.Sprintf("%s matches %d sections in v%d: %s", ref, len(secs), v.Int("n"), strings.Join(c, ", ")), Extra: map[string]any{"candidates": c}})
+	}
+	sec := secs[0]
+	res := &pinResult{version: v, section: sec}
+	attach := func(aid int64) {
+		if other := s.one("SELECT id FROM spec_sections WHERE version_id = ? AND anchor_id = ? AND id <> ?", v.Int("id"), aid, sec.Int("id")); other != nil {
+			fail(errs.Conflict("%s#%s is anchored to another section in v%d; link it at head instead", sp.Str("slug"), ref, v.Int("n")))
+		}
+		s.exec("UPDATE spec_sections SET anchor_id = ? WHERE id = ?", aid, sec.Int("id"))
+		res.anchorID = aid
+		res.section = s.one(sectionCols+" WHERE s.id = ?", sec.Int("id"))
+	}
+	if !sec.IsNull("anchor_id") {
+		res.anchorID, res.key = sec.Int("anchor_id"), sec.Str("pin")
+		s.offerPin(sp, res, sec, repoRoot)
+		return res
+	}
+	head := s.versionN(sp, 0)
+	if hsec := s.one(sectionCols+" WHERE s.version_id = ? AND s.path_slug = ?", head.Int("id"), sec.Str("path_slug")); hsec != nil {
+		// Also at head: pin it there, and let the old revision share the anchor.
+		hp := s.pinSection(sp, head, hsec, repoRoot)
+		attach(hp.anchorID)
+		res.key, res.minted, res.write = hp.key, hp.minted, hp.write
+		return res
+	}
+	doc := parseVersion(v)
+	dsec := doc.Section(int(sec.Int("ordinal")))
+	now := refs.NowISO()
+	key := dsec.PinKey
+	if key == "" {
+		taken := doc.TakenKeys()
+		for k := range parseVersion(head).TakenKeys() {
+			taken[k] = true
+		}
+		for _, a := range s.q("SELECT key FROM spec_anchors WHERE spec_id = ?", sp.Int("id")) {
+			taken[a.Str("key")] = true
+		}
+		delete(taken, dsec.PathSlug)
+		mint := *dsec
+		for i := range doc.Sections {
+			if o := &doc.Sections[i]; o.Ordinal != dsec.Ordinal && o.OwnSlug == dsec.OwnSlug {
+				mint.OwnSlug = strings.ReplaceAll(dsec.PathSlug, "__", "_")
+				break
+			}
+		}
+		key = spec.MintKey(&mint, taken)
+	}
+	res.key = key
+	if a := s.one("SELECT * FROM spec_anchors WHERE spec_id = ? AND key = ?", sp.Int("id"), key); a != nil {
+		if a.Str("state") == "retired" {
+			fail(errs.Conflict("pin id %q belongs to a retired section of %s; rename the pin comment in the file", key, sp.Str("slug")))
+		}
+		attach(a.Int("id"))
+	} else {
+		res.minted = true
+		attach(s.insert("INSERT INTO spec_anchors (spec_id, key, kind, state, pinned_at_version, first_seen_version, last_seen_version, created_at) VALUES (?,?,?,'orphaned',?,?,?,?)",
+			sp.Int("id"), key, anchorKind(sec.Str("kind")), v.Int("id"), v.Int("id"), v.Int("id"), now))
+	}
+	s.offerPin(sp, res, sec, repoRoot)
+	return res
+}
+
+// offerPin writes the pin comment of an anchor that is not at head into this
+// checkout's file, when that file carries the section without one: the next
+// `spec sync` of that file then revives the anchor at head.
+func (s *Store) offerPin(sp *row.Row, res *pinResult, sec *row.Row, repoRoot string) {
+	if res.write != nil || s.isStored(sp) || sec.Str("kind") != spec.KindHeading {
+		return
+	}
+	if a := s.one("SELECT state FROM spec_anchors WHERE id = ?", res.anchorID); a == nil || a.Str("state") == "live" {
+		return
+	}
+	_, path := s.specFile(sp, repoRoot)
+	src, e := os.ReadFile(path)
+	if e != nil {
+		return
+	}
+	fdoc, e := spec.Parse(src)
+	if e != nil {
+		return
+	}
+	for i := range fdoc.Sections {
+		fs := &fdoc.Sections[i]
+		if fs.PathSlug != sec.Str("path_slug") || fs.PinKey != "" {
+			continue
+		}
+		if out, e := spec.InsertPin(src, fs, res.key); e == nil {
+			res.write = &FileWrite{Path: path, Rel: sp.Str("source_path"), Data: out, ExpectSHA: spec.SHA(src)}
+		}
+		return
+	}
 }
 
 func (s *Store) linkRow(l *row.Row) *row.Row {
@@ -553,10 +694,11 @@ func (s *Store) specStale(sp *row.Row) []*row.Row {
 		cur := s.linkHash(head.Int("id"), l.Int("anchor_id"), l.Str("scope"))
 		agreedN, agreedSHA := int64(0), l.Str("agreed_body_sha")
 		var agreedID int64
+		var agreedBranch any
 		if !l.IsNull("agreed_version_id") {
 			agreedID = l.Int("agreed_version_id")
-			if v := s.one("SELECT n FROM spec_versions WHERE id = ?", agreedID); v != nil {
-				agreedN = v.Int("n")
+			if v := s.one("SELECT n, git_branch FROM spec_versions WHERE id = ?", agreedID); v != nil {
+				agreedN, agreedBranch = v.Int("n"), v.Get("git_branch")
 			}
 		}
 		stale := cur != agreedSHA
@@ -576,7 +718,8 @@ func (s *Store) specStale(sp *row.Row) []*row.Row {
 		out = append(out, row.Of("task_id", l.Int("task_id"), "status", l.Str("status"), "title", l.Str("title"),
 			"section", section, "anchor", l.Str("key"), "anchor_state", l.Str("state"), "kind", l.Str("kind"), "scope", l.Str("scope"),
 			"agreed_revision", agreedN, "agreed_sha", short(agreedSHA), "head_revision", head.Int("n"), "head_sha", short(cur),
-			"stale", stale, "changed_at", nullable(changed), "claimed_by", l.Get("claimed_by"), "claim_expires_at", l.Get("claim_expires_at")))
+			"stale", stale, "changed_at", nullable(changed), "claimed_by", l.Get("claimed_by"), "claim_expires_at", l.Get("claim_expires_at"),
+			"in_head", cur != "", "agreed_branch", agreedBranch, "head_branch", head.Get("git_branch")))
 	}
 	return out
 }
@@ -642,6 +785,7 @@ func (s *Store) SpecRelink(fromRef, context string, into []string, kind, repoRoo
 		fail(e)
 	}
 	sp := s.resolveSpecRef(sr, context)
+	s.refuseRetired(sp)
 	from := s.resolveAnchor(sp, sr.Section)
 	switch kind {
 	case "merged", "renamed", "moved":
