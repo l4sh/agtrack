@@ -125,3 +125,19 @@ func TestTaskLsSpec(t *testing.T) {
 		t.Errorf("--spec idle timeout (subtree of sessions): %q", got)
 	}
 }
+
+// Review: a retry after the created task was deleted does not return another
+// task that reused its id.
+func TestIdemReceiptForgetsDeletedTarget(t *testing.T) {
+	e := continuityEnv(t)
+	e.ok("task", "add", "keep")
+	e.ok("task", "add", "first", "--idem", "k1")
+	e.ok("task", "rm", "2", "--force")
+	e.ok("task", "add", "unrelated")
+	out := e.ok("task", "add", "first", "--idem", "k1", "-q")
+	if strings.TrimSpace(out) == "2" {
+		if got := obj(e.json("task", "show", "2"))["title"]; got != "first" {
+			t.Errorf("retry replayed an unrelated task: %v", got)
+		}
+	}
+}

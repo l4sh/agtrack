@@ -535,4 +535,28 @@ var migration5 = []string{
 	`INSERT INTO artifacts_v5 SELECT id, task_id, kind, value, label, actor, created_at FROM artifacts`,
 	`DROP TABLE artifacts`,
 	`ALTER TABLE artifacts_v5 RENAME TO artifacts`,
+	// A receipt names its target by id, and SQLite reuses the id of a deleted
+	// last row: forget a receipt when its target is deleted, so a retry never
+	// replays someone else's row as its own.
+	`CREATE TRIGGER idem_task_ad AFTER DELETE ON tasks BEGIN
+    DELETE FROM idempotency WHERE target_type = 'task' AND target_id = old.id;
+END`,
+	`CREATE TRIGGER idem_subtask_ad AFTER DELETE ON subtasks BEGIN
+    DELETE FROM idempotency WHERE target_type = 'subtask' AND target_id = old.id;
+END`,
+	`CREATE TRIGGER idem_note_ad AFTER DELETE ON notes BEGIN
+    DELETE FROM idempotency WHERE target_type = 'note' AND target_id = old.id;
+END`,
+	`CREATE TRIGGER idem_project_ad AFTER DELETE ON projects BEGIN
+    DELETE FROM idempotency WHERE target_type = 'project' AND target_id = old.id;
+END`,
+	`CREATE TRIGGER idem_context_ad AFTER DELETE ON contexts BEGIN
+    DELETE FROM idempotency WHERE target_type = 'context' AND target_id = old.id;
+END`,
+	`CREATE TRIGGER idem_pr_ad AFTER DELETE ON pull_requests BEGIN
+    DELETE FROM idempotency WHERE target_type = 'pr' AND target_id = old.id;
+END`,
+	`CREATE TRIGGER idem_artifact_ad AFTER DELETE ON artifacts BEGIN
+    DELETE FROM idempotency WHERE target_type = 'artifact' AND target_id = old.id;
+END`,
 }
