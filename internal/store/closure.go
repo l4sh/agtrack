@@ -223,16 +223,24 @@ func (s *Store) mergedByAncestry(taskID int64) bool {
 			continue
 		}
 		var bases []string
+		// Fully qualified branch refs only: a tag named like a base branch
+		// is not one.
 		for _, b := range BaseBranches(wt) {
-			for _, ref := range []string{b, "origin/" + b} {
-				if _, ok := GitQuick(wt, "rev-parse", "--verify", "--quiet", ref); ok {
+			for _, ref := range []string{"refs/heads/" + b, "refs/remotes/origin/" + b} {
+				if _, ok := GitQuick(wt, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); ok {
 					bases = append(bases, ref)
 				}
 			}
 		}
 		for _, c := range commits {
+			// Resolve the stored value to a commit id first: it is never
+			// passed to git as anything but an object name.
+			sha, ok := GitQuick(wt, "rev-parse", "--verify", "--quiet", "--end-of-options", c+"^{commit}")
+			if !ok || sha == "" {
+				continue
+			}
 			for _, b := range bases {
-				if _, ok := GitQuick(wt, "merge-base", "--is-ancestor", c, b); ok {
+				if _, ok := GitQuick(wt, "merge-base", "--is-ancestor", sha, b); ok {
 					return true
 				}
 			}

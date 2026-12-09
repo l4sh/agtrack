@@ -53,6 +53,7 @@ type Backend interface {
 	SpecAddNote(specID int64, in store.SpecNoteInput) (note *row.Row, pinned string, fileModified bool, err error)
 	SpecRelease(specID int64) (released int, cursor int64, err error)
 	SpecApprove(specID int64, note string, buildNotes []string) (approval *row.Row, buildNoteRows []*row.Row, err error)
+	SpecApproveRevision(specID, rev int64, note string, buildNotes []string) (approval *row.Row, buildNoteRows []*row.Row, err error)
 	SpecEventsAfter(specID, after int64, limit int) ([]*row.Row, error)
 	SpecNoteBelongs(specID, noteID int64) (bool, error)
 	ResolveNote(id int64, rationale string, reopen bool) (*row.Row, bool, error)
@@ -626,12 +627,13 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 		var in struct {
 			Note       string
 			BuildNotes []string `json:"build_notes"`
+			Revision   int64    // the revision the reviewer saw; 0 = the head
 		}
 		if !decode(w, r, &in) {
 			return
 		}
 		s.locked(w, func() (any, error) {
-			a, bn, err := s.o.Store.SpecApprove(id, in.Note, in.BuildNotes)
+			a, bn, err := s.o.Store.SpecApproveRevision(id, in.Revision, in.Note, in.BuildNotes)
 			if err != nil {
 				return nil, err
 			}

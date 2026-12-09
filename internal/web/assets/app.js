@@ -2571,6 +2571,9 @@ function openApproveDialog() {
   el.approveError.hidden = true;
   if (state.doc) {
     const spec = state.doc.spec;
+    // Pinned when the dialog opens: a live refresh while it is open must not
+    // turn this into an approval of text the reviewer has not read.
+    state.approveRevision = spec.revision;
     const open = allThreads(state.doc).filter(threadOpen).length;
     el.approveSub.textContent =
       `Approves revision ${spec.revision}.` + (open ? ` ${open} thread${open === 1 ? " is" : "s are"} still open.` : "");
@@ -2608,7 +2611,8 @@ el.approveForm.addEventListener("submit", async (ev) => {
     .filter(Boolean);
   await busy(el.approveForm, async () => {
     try {
-      await postApprove({ note: el.approveNote.value.trim(), build_notes: buildNotes });
+      // The revision on screen: the server refuses if the head moved on.
+      await postApprove({ note: el.approveNote.value.trim(), build_notes: buildNotes, revision: state.approveRevision || 0 });
       closeApproveDialog();
       await refreshDoc();
       showToast("Approved.");

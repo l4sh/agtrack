@@ -150,18 +150,32 @@ func (s *Store) SpecRelease(specID int64) (released int, cursor int64, err error
 // comments and adding build notes. Approving the same revision twice returns
 // the first approval and writes nothing.
 func (s *Store) SpecApprove(specID int64, note string, buildNotes []string) (approval *row.Row, buildNoteRows []*row.Row, err error) {
+	return s.SpecApproveRevision(specID, 0, note, buildNotes)
+}
+
+// SpecApproveRevision is SpecApprove of the revision the reviewer read: when
+// rev is set and the head moved on meanwhile, nothing is approved (exit 4),
+// so an approval never covers text its reviewer did not see.
+func (s *Store) SpecApproveRevision(specID, rev int64, note string, buildNotes []string) (approval *row.Row, buildNoteRows []*row.Row, err error) {
 	defer guard(&err)
 	buildNoteRows = []*row.Row{}
 	s.tx(func() {
 		sp := s.specByID(specID)
 		s.refuseRetired(sp)
 		head := s.versionN(sp, 0)
+		if rev > 0 && head.Int("n") != rev {
+			e := errs.Conflict("%s changed to v%d after you opened v%d; review v%d before approving", sp.Str("slug"), head.Int("n"), rev, head.Int("n"))
+			e.Token = "revision_changed"
+			e.Extra = map[string]any{"head_revision": head.Int("n"), "approving": rev}
+			fail(e)
+		}
 		if head.Int("uncommitted") == 1 && s.requireCommit() {
 			fail(errs.Conflict("v%d of %s is uncommitted; commit the file and run spec sync (spec.require_commit is true)", head.Int("n"), sp.Str("slug")))
 		}
 		// A bare repeat of a current approval is a no-op (double-click safe);
 		// one carrying a note or build notes is recorded as a new approval.
-		fresh := strings.TrimSpace(note) != ""
+		// A relayed approval is always recorded: it says who decided.
+		fresh := strings.TrimSpace(note) != "" || s.SaidBy != ""
 		for _, bn := range buildNotes {
 			fresh = fresh || strings.TrimSpace(bn) != ""
 		}

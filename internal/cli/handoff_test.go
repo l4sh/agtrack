@@ -3,6 +3,9 @@ package cli
 import (
 	"strings"
 	"testing"
+
+	"github.com/l4sh/agtrack/internal/db"
+	"github.com/l4sh/agtrack/internal/store"
 )
 
 func noteByID(t *testing.T, e *env, task, id string) map[string]any {
@@ -124,5 +127,28 @@ func TestRelayedSpecApproval(t *testing.T) {
 	}
 	if out := e.ok("spec", "show", "auth"); !strings.Contains(out, "by dana (relayed by bot)") {
 		t.Errorf("status:\n%s", out)
+	}
+}
+
+// Review: an approval names the revision read; a relayed approval is always
+// recorded, even after a plain one of the same revision.
+func TestApproveRevisionAndRelayAfterPlain(t *testing.T) {
+	e := newSpecEnv(t)
+	e.actor = "bot"
+	e.ok("spec", "add", e.file)
+	d, err := db.Open(e.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ws := store.New(d, "bot")
+	sp, _ := ws.ResolveSpec("auth", "")
+	if _, _, err := ws.SpecApproveRevision(sp.Int("id"), 99, "", nil); err == nil {
+		t.Errorf("approving a revision that is not the head succeeded")
+	}
+	e.ok("spec", "approve", "auth")
+	e.ok("spec", "approve", "auth", "--said-by", "dana", "--quote", "go")
+	if a := obj(obj(e.json("spec", "show", "auth"))["approval"]); a["said_by"] != "dana" {
+		t.Errorf("relayed approval swallowed by the plain one: %v", a)
 	}
 }

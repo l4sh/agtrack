@@ -69,6 +69,10 @@ func (f *fake) SpecAddNote(id int64, in store.SpecNoteInput) (*row.Row, string, 
 	return row.Of("id", int64(len(f.notes)), "body", in.Body), "grace-policy", true, nil
 }
 func (f *fake) SpecRelease(id int64) (int, int64, error) { return 0, 1, nil }
+func (f *fake) SpecApproveRevision(id, rev int64, note string, bn []string) (*row.Row, []*row.Row, error) {
+	return f.SpecApprove(id, note, bn)
+}
+
 func (f *fake) SpecApprove(id int64, note string, bn []string) (*row.Row, []*row.Row, error) {
 	return row.Of("id", int64(9), "note", note), nil, nil
 }
