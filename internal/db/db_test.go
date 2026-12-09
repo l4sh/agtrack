@@ -238,6 +238,10 @@ func TestMigratesV4ToV5WithBackfill(t *testing.T) {
 	if err := d.QueryRow("SELECT COUNT(*) FROM artifacts").Scan(&n); err != nil || n != 1 {
 		t.Errorf("artifacts kept: %d (%v)", n, err)
 	}
+	var kind, value string
+	if err := d.QueryRow("SELECT kind, value FROM task_evidence WHERE task_id = 1").Scan(&kind, &value); err != nil || kind != "commit" || value != "abc" {
+		t.Errorf("evidence lost in the rebuild: %q %q (%v)", kind, value, err)
+	}
 	if _, err := d.Exec(`INSERT INTO artifacts (task_id, kind, value, created_at) VALUES (1, 'no-pr', 'merged locally', '2026-01-02T00:00:00Z')`); err != nil {
 		t.Errorf("no-pr artifact: %v", err)
 	}
@@ -253,5 +257,45 @@ func TestMigratesV4ToV5WithBackfill(t *testing.T) {
 		if _, err := d.Exec(q); err != nil {
 			t.Errorf("%s: %v", q, err)
 		}
+	}
+}
+
+// Review: concurrent first opens of a v4 file all succeed and leave one backup.
+func TestConcurrentV4OpenersBackUpOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v4.db")
+	raw, err := sql.Open("sqlite", DSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range append(append(append([]string{}, schemaV2...), migration3...), migration4...) {
+		if _, err := raw.Exec(s); err != nil {
+			t.Fatalf("%s: %v", firstLine(s), err)
+		}
+	}
+	if _, err := raw.Exec("PRAGMA user_version = 4"); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	errc := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		go func() {
+			d, err := Open(path)
+			if err == nil {
+				d.Close()
+			}
+			errc <- err
+		}()
+	}
+	for i := 0; i < 16; i++ {
+		if err := <-errc; err != nil {
+			t.Errorf("open: %v", err)
+		}
+	}
+	if _, err := os.Stat(path + ".v4.bak"); err != nil {
+		t.Errorf("no backup: %v", err)
+	}
+	left, _ := filepath.Glob(path + ".v4.bak.*.tmp")
+	if len(left) > 0 {
+		t.Errorf("temporary copies left behind: %v", left)
 	}
 }

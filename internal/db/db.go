@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/l4sh/agtrack/internal/errs"
 	"github.com/l4sh/agtrack/internal/refs"
@@ -246,9 +247,19 @@ func (d *DB) migrate() error {
 		// inside the migration transaction; it snapshots a committed state.
 		backup := fmt.Sprintf("%s.v%d.bak", d.Path, version)
 		if _, err := os.Stat(backup); os.IsNotExist(err) {
-			if _, err := d.Exec("VACUUM INTO ?", backup); err != nil {
+			// Each opener writes its own temporary copy and links it into
+			// place, so concurrent first opens never write one file together;
+			// the first link wins and the others drop theirs.
+			tmp := fmt.Sprintf("%s.%d.%d.tmp", backup, os.Getpid(), time.Now().UnixNano())
+			if _, err := d.Exec("VACUUM INTO ?", tmp); err != nil {
+				os.Remove(tmp)
 				return fmt.Errorf("could not back up the v%d database to %s before migrating: %w", version, backup, err)
 			}
+			if err := os.Link(tmp, backup); err != nil && !os.IsExist(err) {
+				os.Remove(tmp)
+				return fmt.Errorf("could not back up the v%d database to %s before migrating: %w", version, backup, err)
+			}
+			os.Remove(tmp)
 		}
 	}
 	return d.Tx(func() error {
