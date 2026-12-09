@@ -272,6 +272,9 @@ type TaskFilter struct {
 	ExcludeSnoozed, OnlySnoozed bool
 	// MissingArtifact keeps tasks with no "branch" artifact or no linked "pr" (F1).
 	MissingArtifact string
+	// Spec keeps tasks linked to a spec (`slug`) or one section of it
+	// (`slug#section`, which also matches links on its ancestors' subtrees).
+	Spec string
 }
 
 // ListTasks lists tasks as flat listing rows. total is the number of matches
@@ -377,6 +380,18 @@ func (s *Store) listTasks(f TaskFilter) ([]*row.Row, int) {
 	case "pr":
 		where = append(where, "NOT EXISTS (SELECT 1 FROM pull_requests r WHERE r.task_id = t.id)")
 	}
+	if f.Spec != "" {
+		ids := s.specLinkedTaskIDs(f.Spec, f.Context)
+		if len(ids) == 0 {
+			where = append(where, "0")
+		} else {
+			marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+			where = append(where, "t.id IN ("+marks+")")
+			for _, id := range ids {
+				args = append(args, id)
+			}
+		}
+	}
 	from := " FROM tasks t JOIN projects p ON p.id = t.project_id"
 	if len(where) > 0 {
 		from += " WHERE " + strings.Join(where, " AND ")
@@ -456,4 +471,46 @@ func (s *Store) taskDetail(task *row.Row, withEvents bool) *row.Row {
 		item.Set("events", s.listEvents(EventFilter{Task: task, Limit: 20, Ascending: true}))
 	}
 	return item
+}
+
+// specLinkedTaskIDs are the tasks linked to a spec, or to one section of it
+// (directly, or through a subtree link on an ancestor).
+func (s *Store) specLinkedTaskIDs(ref, context string) []int64 {
+	var out []int64
+	if !strings.Contains(ref, "#") {
+		sr, e := ParseSpecRef(ref)
+		if e != nil {
+			fail(e)
+		}
+		sp := s.resolveSpecRef(sr, context)
+		for _, r := range s.q(`SELECT DISTINCT l.task_id FROM spec_task_links l JOIN spec_anchors a ON a.id = l.anchor_id
+			WHERE a.spec_id = ? ORDER BY l.task_id`, sp.Int("id")) {
+			out = append(out, r.Int("task_id"))
+		}
+		return out
+	}
+	hit := s.resolveSection(ref, context)
+	seen := map[int64]bool{}
+	for _, sec := range hit.Sections {
+		// The section's own links, then subtree links on each ancestor.
+		self := true
+		for cur := sec; cur != nil; {
+			q := "SELECT task_id FROM spec_task_links WHERE anchor_id = ?"
+			if !self {
+				q += " AND scope = 'subtree'"
+			}
+			for _, r := range s.q(q, cur.Int("anchor_id")) {
+				if id := r.Int("task_id"); !seen[id] {
+					seen[id] = true
+					out = append(out, id)
+				}
+			}
+			self = false
+			if cur.IsNull("parent_id") {
+				break
+			}
+			cur = s.one("SELECT * FROM spec_sections WHERE id = ?", cur.Int("parent_id"))
+		}
+	}
+	return out
 }

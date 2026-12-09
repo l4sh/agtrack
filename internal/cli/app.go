@@ -96,6 +96,7 @@ func isEPIPE(err error) bool {
 
 // Run parses argv, runs the command and maps failures to exit codes.
 func Run(argv []string, st Streams) (code int) {
+	argv = rewriteAliases(argv)
 	format := sniffFormat(argv)
 	p := NewParser()
 	res, err := p.Parse(argv)
@@ -310,8 +311,15 @@ func reportError(st Streams, format string, err error, p *argp.Parser, argv []st
 	if !ok {
 		e = &errs.Error{Code: errs.ExitError, Token: errs.TokError, Message: err.Error()}
 	}
+	hint := ""
+	if e.Code == errs.ExitUsage && p != nil {
+		hint = suggestFix(p, argv, e.Message)
+	}
 	if structured {
 		obj := row.Of("error", e.Token, "code", int64(e.Code), "message", e.Message)
+		if hint != "" {
+			obj.Set("hint", hint)
+		}
 		if e.Entity != "" {
 			obj.Set("entity", e.Entity)
 		}
@@ -329,6 +337,9 @@ func reportError(st Streams, format string, err error, p *argp.Parser, argv []st
 		fmt.Fprintln(st.Err, p.UsageLine(path))
 		prog := strings.TrimSpace("agtrack " + strings.Join(path, " "))
 		fmt.Fprintf(st.Err, "%s: error: %s\n", prog, e.Message)
+		if hint != "" {
+			fmt.Fprintf(st.Err, "agtrack: hint: %s\n", hint)
+		}
 		return e.Code
 	}
 	fmt.Fprintf(st.Err, "agtrack: %s\n", e.Message)

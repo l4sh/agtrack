@@ -588,6 +588,9 @@ func noteAdd(c *Ctx) error {
 		}
 		return c.created("note", ids[0], c.S.NoteRow(n), "note")
 	}
+	if c.Noun == "task" && strings.Contains(c.Str("ref"), ",") {
+		return noteAddMany(c)
+	}
 	if done, err := c.replay(show); done {
 		return err
 	}
@@ -629,6 +632,80 @@ func noteAdd(c *Ctx) error {
 			return nil, err
 		}
 		return []int64{note.Int("id")}, nil
+	})
+	if err != nil {
+		return err
+	}
+	return show(ids)
+}
+
+// noteAddMany is `task note 12,13,14 "body"`: the same note on several
+// tasks, one row per task, in one transaction (all or none).
+func noteAddMany(c *Ctx) error {
+	if c.Has("close") {
+		return errs.Usage("--close takes one task; give a single task id")
+	}
+	show := func(ids []int64) error {
+		out := []*row.Row{}
+		for _, id := range ids {
+			n, err := c.S.GetNote(id)
+			if err != nil {
+				return err
+			}
+			out = append(out, c.S.NoteRow(n))
+		}
+		if c.structured() {
+			return c.emit(out, "note", len(out))
+		}
+		if !c.Quiet {
+			for _, n := range out {
+				c.println(fmt.Sprintf("note %d on #%d", n.Int("id"), n.Int("target_id")))
+			}
+		} else {
+			for _, n := range out {
+				c.println(fmt.Sprint(n.Int("id")))
+			}
+		}
+		return nil
+	}
+	if done, err := c.replay(show); done {
+		return err
+	}
+	var tasks []*row.Row
+	for _, ref := range strings.Split(c.Str("ref"), ",") {
+		if ref = strings.TrimSpace(ref); ref == "" {
+			continue
+		}
+		t, err := c.S.GetTask(ref, true)
+		if err != nil {
+			return err
+		}
+		tasks = append(tasks, t)
+	}
+	at, err := c.When("at")
+	if err != nil {
+		return err
+	}
+	kind := c.Str("kind")
+	if kind != "" {
+		if kind, err = normalizeNoteKind(kind); err != nil {
+			return err
+		}
+	}
+	ids, err := c.record("note", func() ([]int64, error) {
+		var ids []int64
+		err := c.S.Tx(func() error {
+			for _, t := range tasks {
+				note, err := c.S.AddNote(store.NewNote{TargetType: "task", TargetID: t.Int("id"), Body: c.Str("body"),
+					TaskID: t.Int("id"), ProjectID: t.Int("project_id"), At: at, Kind: kind})
+				if err != nil {
+					return err
+				}
+				ids = append(ids, note.Int("id"))
+			}
+			return nil
+		})
+		return ids, err
 	})
 	if err != nil {
 		return err

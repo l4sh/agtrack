@@ -24,13 +24,22 @@ func logAdd(c *Ctx) error {
 	if done, err := c.replay(show); done {
 		return err
 	}
-	var task, project *row.Row
-	var err error
-	if c.Has("task") {
-		if task, err = c.S.GetTask(c.Str("task"), true); err != nil {
-			return err
+	// -t repeats, or takes a comma list: one entry per task, all or none.
+	var tasks []*row.Row
+	for _, v := range c.Strs("task") {
+		for _, ref := range strings.Split(v, ",") {
+			if ref = strings.TrimSpace(ref); ref == "" {
+				continue
+			}
+			t, err := c.S.GetTask(ref, true)
+			if err != nil {
+				return err
+			}
+			tasks = append(tasks, t)
 		}
 	}
+	var project *row.Row
+	var err error
 	if c.Has("project") {
 		if project, err = c.resolveProject(c.Str("project"), true); err != nil {
 			return err
@@ -42,8 +51,26 @@ func logAdd(c *Ctx) error {
 	}
 	body := c.Str("body")
 	ids, err := c.record("event", func() ([]int64, error) {
-		id, err := c.S.AddLog(body, task, project, at)
-		return []int64{id}, err
+		if len(tasks) <= 1 {
+			var task *row.Row
+			if len(tasks) == 1 {
+				task = tasks[0]
+			}
+			id, err := c.S.AddLog(body, task, project, at)
+			return []int64{id}, err
+		}
+		var ids []int64
+		err := c.S.Tx(func() error {
+			for _, t := range tasks {
+				id, err := c.S.AddLog(body, t, project, at)
+				if err != nil {
+					return err
+				}
+				ids = append(ids, id)
+			}
+			return nil
+		})
+		return ids, err
 	})
 	if err != nil {
 		return err

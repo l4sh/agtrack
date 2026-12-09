@@ -112,6 +112,7 @@ func taskLs(c *Ctx) error {
 		Tags: c.Tags("tag"), TagsAll: c.Bool("tags_all"), Grep: c.Str("grep"), Since: since,
 		Repo: c.Str("repo"), Limit: c.Int("limit"), Order: c.Str("order"), AllContexts: c.Bool("all_contexts"),
 		Unclaimed: c.Bool("unclaimed"), Ready: c.Bool("ready"), Blocked: c.Bool("blocked"), MissingArtifact: c.Str("missing_artifact"),
+		Spec: c.Str("spec"),
 	})
 	if err != nil {
 		return err

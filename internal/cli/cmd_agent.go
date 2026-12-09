@@ -281,6 +281,61 @@ func taskArtifact(c *Ctx) error {
 		return err
 	}
 	kind := c.Str("kind")
+	// Section 9: `--branch X --commit Y` is the form agents guess.
+	type pair struct{ kind, value string }
+	var flagged []pair
+	for _, k := range []string{"branch", "commit", "file", "url", "run", "worktree", "pr"} {
+		for _, v := range c.Strs(k) {
+			flagged = append(flagged, pair{k, v})
+		}
+	}
+	if len(flagged) > 0 {
+		if kind != "" {
+			return errs.Usage("give the artifact either as KIND VALUE or as --KIND VALUE, not both (e.g. agtrack task artifact %d branch feat/x)", task.Int("id"))
+		}
+		show := func(ids []int64) error {
+			out := []*row.Row{}
+			for _, id := range ids {
+				if a, err := c.S.GetArtifact(id); err == nil {
+					out = append(out, a)
+				}
+			}
+			if c.structured() {
+				return c.emit(out, "artifact", len(out))
+			}
+			for _, a := range out {
+				c.println(fmt.Sprintf("artifact %d: %s %s", a.Int("id"), a.Str("kind"), a.Str("value")))
+			}
+			if len(out) == 0 {
+				c.println(fmt.Sprintf("task %d: pull request linked", task.Int("id")))
+			}
+			return nil
+		}
+		if done, err := c.replay(show); done {
+			return err
+		}
+		ids, err := c.record("artifact", func() ([]int64, error) {
+			var ids []int64
+			for _, p := range flagged {
+				if p.kind == "pr" {
+					if _, err := c.S.AddPR(task, p.value, "", "open"); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				a, err := c.S.AddArtifact(task, p.kind, p.value, c.Str("label"))
+				if err != nil {
+					return nil, err
+				}
+				ids = append(ids, a.Int("id"))
+			}
+			return ids, nil
+		})
+		if err != nil {
+			return err
+		}
+		return show(ids)
+	}
 	switch kind {
 	case "", "ls":
 		arts, err := c.S.Artifacts(task.Int("id"))
@@ -299,7 +354,7 @@ func taskArtifact(c *Ctx) error {
 		return c.mutated(fmt.Sprintf("removed artifact %d", id), row.Of("deleted", "artifact", "id", id))
 	}
 	if !c.Has("value") {
-		return errs.Usage("the following arguments are required: value")
+		return errs.Usage("the following arguments are required: value (e.g. agtrack task artifact %d %s VALUE, or --%s VALUE)", task.Int("id"), kind, kind)
 	}
 	show := func(ids []int64) error {
 		a, err := c.S.GetArtifact(ids[0])
@@ -706,7 +761,14 @@ func cmdGrammar(c *Ctx) error {
 
 func cmdDescribe(c *Ctx) error {
 	p := NewParser()
-	path := c.Strs("command")
+	// `describe "spec add"` and `describe spec add` name the same command.
+	var path []string
+	for _, w := range c.Strs("command") {
+		path = append(path, strings.Fields(w)...)
+	}
+	if len(path) > 0 && path[0] == "agtrack" {
+		path = path[1:]
+	}
 	if len(path) > 0 && p.Find(path) == nil {
 		return errs.NotFound("command", strings.Join(path, " "), "no such command: %s", strings.Join(path, " "))
 	}
