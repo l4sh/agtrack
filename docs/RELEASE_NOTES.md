@@ -28,6 +28,18 @@ Unreleased — schema v5
   agent handoffs. `task note 12,13` and `log add -t 12 -t 13` write to several tasks.
 - **CLI:** `note add` (alias of `task note`/`spec note`), `task artifact --branch/--commit/…/--pr`,
   `task ls --spec`, `describe "spec add"`, and a did-you-mean hint on usage errors.
+- **Sessions:** a session's context pin is its own, like its project pin; `next` follows the
+  resolved project; a live claim by the same actor in another session needs `--steal`.
+- **Review fixes:**
+  - approvals: the viewer approves the revision it showed, front-matter changes make an
+    approval stale, and a relayed approval is always recorded;
+  - `batch`: `doctor --fix` and pin write-backs stay in its database and transaction;
+  - Undo (`note reopen --thread`) reopens exactly the replies a resolve closed;
+  - deleting a project removes its specs' comments (v5 also cleans up older leftovers);
+  - an idempotency receipt is forgotten when its target is deleted;
+  - spec files are never written outside their checkout or through a symlink;
+  - concurrent first opens back up race-free;
+  - the session cookie name carries the port.
 - **Fixes:** `resume` printed its stale line as a raw Go value. `doctor` no longer reports
   `missing_pr` for work merged without a PR (`merged:` evidence, `pr none`, or a commit on a
   base branch). `doctor --fix` applies the fixable findings.

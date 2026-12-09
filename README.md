@@ -136,8 +136,9 @@ agtrack task done 12                                    # releases the claim
 
 - **The repo you stand in wins.** A command given no `-p` uses the project linked to the
   cwd's git remote; only outside a linked repo does it fall back to a pin. `project use`
-  pins for the current `AGTRACK_ACTOR` and session (`--sticky`: every session of that
-  actor; the human, with no actor, keeps one global pin). Agent pins expire after
+  pins for the current `AGTRACK_ACTOR` and session, together with its context (`--sticky`:
+  every session of that actor; the human, with no actor, keeps one global pin); `ctx use`
+  pins a context for the session too. `next` lists the resolved project. Agent pins expire after
   `config pin.ttl` (default `12h`, `0` never). A pin that disagrees with the repo, an expired
   pin and a pinned write from a repo no project links (`config project.unlinked_repo
   warn|refuse`) each print one line on stderr, and a create that fell back to an agent pin
@@ -156,7 +157,8 @@ agtrack task done 12                                    # releases the claim
   the first result and writes nothing; the same key with a different request is refused
   (`request_key_reused`).
 - **Claims are advisory and expire** (`task claim 12 --ttl 45m`, `--steal`, `task release`,
-  `task ls --unclaimed`). They never block a write; they tell `resume`, `next` and `task ls`
+  `task ls --unclaimed`). A live claim held by the same actor in another session is taken
+  over only with `--steal`. They never block a write; they tell `resume`, `next` and `task ls`
   who is on what. A claim cannot fence a git worktree: an expired holder may still be editing.
   `claims [--stale 15m]` shows holders and who went quiet; `task transfer 12 --to X` hands a
   task over with a handoff note; `watch --until stale` exits 14 when a claim goes quiet.
@@ -348,7 +350,8 @@ agtrack spec note auth "…"                         # whole spec
 `spec check SECTION` lists every open note covering the section (its own, subtree notes on
 its ancestors, ranges across it, whole-spec notes).
 
-**Resolve** acts in one click, with an Undo toast for 8 seconds; **with note…** (or
+**Resolve** acts in one click, with an Undo toast for 8 seconds (Undo is `note reopen
+--thread`: the note and exactly the replies its resolve closed); **with note…** (or
 `Shift+E`) asks for a rationale first. **Download .md** (`d`) saves the revision on screen.
 An approval relayed from chat (`spec approve auth --said-by NAME --quote "…"`) shows as
 relayed.
@@ -443,6 +446,9 @@ is one object on **stderr**:
 $ agtrack -f json task show 999
 {"error":"not_found","code":3,"message":"no such task: 999","entity":"task","ref":"999"}
 ```
+
+Warnings that are not errors (a pin ignored or expired, where a create was filed) go to
+stderr as one `{"notice": "…"}` object per line under `-f json|jsonl|yaml`.
 
 A usage error (exit 2) ends with a suggestion when one is close: `agtrack: hint: did you
 mean `+"`agtrack task note`"+`?` (a `"hint"` key under `-f json`). Some forms agents often guess

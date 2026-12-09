@@ -146,7 +146,7 @@ agtrack task done "$id" --note "merged behind a flag"   # releases the claim
   first result and writes nothing; the same key with different input is refused
   (`request_key_reused`). Other verbs reject `--idem`.
 - **Claims are advisory**: they expire, never block a write, and tell `resume`, `next`,
-  `task ls` who is on what. `--steal` takes over a live claim; ask first if it is not yours
+  `task ls` who is on what. Your own live claim from another session needs `--steal`. `--steal` takes over a live claim; ask first if it is not yours
   to take. An expired holder may still be editing files - a claim cannot fence a worktree.
 - **Dependencies:** `task block 14 --on 12`; `next` and `task ls --ready` skip blocked work.
   Blocked-ness is not a status.
