@@ -579,3 +579,34 @@ func TestDeletedProjectSpecNotesDoNotLeak(t *testing.T) {
 		t.Errorf("new spec inherited an approval: %v", a)
 	}
 }
+
+// Review: a batch that rolls back leaves the spec file untouched; one that
+// commits writes its pins (a range pins both ends).
+func TestBatchPinWritesFollowCommit(t *testing.T) {
+	e := newSpecEnv(t)
+	e.ok("spec", "add", e.file)
+	e.ok("task", "add", "t")
+	before := e.read()
+	_, _, code := e.batch([]string{
+		`{"argv":["spec","link","auth#tokens__rotation","1"]}`,
+		`{"argv":["task","show","999"]}`,
+	})
+	if code == 0 {
+		t.Fatalf("the failing batch succeeded")
+	}
+	if e.read() != before {
+		t.Errorf("a rolled-back batch changed the file")
+	}
+	lines, stderr, code := e.batch([]string{
+		`{"argv":["spec","note","auth#tokens..sessions","range in a batch"]}`,
+		`{"argv":["spec","link","auth#tokens__rotation","1"]}`,
+	})
+	if code != 0 {
+		t.Fatalf("batch: %d %s %v", code, stderr, lines)
+	}
+	if got := strings.Count(e.read(), "<!-- agtrack:id "); got < 3 {
+		t.Errorf("committed batch wrote %d pins, want both range ends:\n%s", got, e.read())
+	}
+	e.commit()
+	e.ok("spec", "sync", "auth")
+}

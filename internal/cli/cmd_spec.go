@@ -1159,7 +1159,7 @@ func (c *Ctx) applyPins(pins []*pendingPin) {
 		modified, rel := false, ""
 		if p.write != nil {
 			rel = p.write.Rel
-			if e := p.write.Apply(); e != nil {
+			if e := c.S.ApplyWrite(p.write); e != nil {
 				c.warnf("warning: %s", (&store.PinWriteError{Rel: p.write.Rel, Err: e}).Error())
 			} else {
 				modified = true
@@ -1184,7 +1184,7 @@ func specLink(c *Ctx) error {
 	}
 	modified := false
 	if write != nil {
-		if e := write.Apply(); e != nil {
+		if e := c.S.ApplyWrite(write); e != nil {
 			c.warnf("warning: %s", (&store.PinWriteError{Rel: write.Rel, Err: e}).Error())
 		} else {
 			modified = true

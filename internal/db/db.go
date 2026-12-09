@@ -62,6 +62,12 @@ type DB struct {
 	Conn    *sql.Conn
 	ctx     context.Context
 	txDepth int
+	// afterCommit holds work owed to the outermost transaction's commit
+	// (file write-backs inside a batch); a rollback discards it.
+	afterCommit []func()
+	// pending are file contents owed to that commit, by path: later steps of
+	// the same transaction read them instead of the file on disk.
+	pending map[string][]byte
 }
 
 // DSN builds the modernc DSN with the per-connection pragmas (§7.1: pragmas
@@ -152,6 +158,9 @@ func (d *DB) Tx(fn func() error) (err error) {
 	d.txDepth = 1
 	defer func() {
 		d.txDepth = 0
+		owed := d.afterCommit
+		d.afterCommit = nil
+		d.pending = nil
 		if p := recover(); p != nil {
 			_, _ = d.Exec("ROLLBACK")
 			panic(p)
@@ -163,9 +172,44 @@ func (d *DB) Tx(fn func() error) (err error) {
 		if _, cerr := d.Exec("COMMIT"); cerr != nil {
 			_, _ = d.Exec("ROLLBACK")
 			err = cerr
+			return
+		}
+		for _, fn := range owed {
+			fn()
 		}
 	}()
 	return fn()
+}
+
+// AfterCommit runs fn once the outermost open transaction commits (now, when
+// none is open). A rollback of that transaction, or of the savepoint fn was
+// registered in, drops it.
+func (d *DB) AfterCommit(fn func()) {
+	if d.txDepth == 0 {
+		fn()
+		return
+	}
+	d.afterCommit = append(d.afterCommit, fn)
+}
+
+// WriteAfterCommit queues a file write for the outermost transaction's commit
+// (runs write now when none is open) and remembers the content meanwhile.
+func (d *DB) WriteAfterCommit(path string, data []byte, write func()) {
+	if d.txDepth == 0 {
+		write()
+		return
+	}
+	if d.pending == nil {
+		d.pending = map[string][]byte{}
+	}
+	d.pending[path] = data
+	d.afterCommit = append(d.afterCommit, write)
+}
+
+// PendingWrite is the content queued for path in the open transaction.
+func (d *DB) PendingWrite(path string) ([]byte, bool) {
+	b, ok := d.pending[path]
+	return b, ok
 }
 
 // Savepoint runs fn as a nested unit inside the open transaction: on error
@@ -179,15 +223,22 @@ func (d *DB) Savepoint(fn func() error) (err error) {
 		return err
 	}
 	depth := d.txDepth
+	owed := len(d.afterCommit)
+	saved := map[string][]byte{}
+	for k, v := range d.pending {
+		saved[k] = v
+	}
 	defer func() {
 		d.txDepth = depth
 		if p := recover(); p != nil {
 			_, _ = d.Exec("ROLLBACK TO agtrack_sp")
 			_, _ = d.Exec("RELEASE agtrack_sp")
+			d.afterCommit, d.pending = d.afterCommit[:owed], saved
 			panic(p)
 		}
 		if err != nil {
 			_, _ = d.Exec("ROLLBACK TO agtrack_sp")
+			d.afterCommit, d.pending = d.afterCommit[:owed], saved
 		}
 		if _, rerr := d.Exec("RELEASE agtrack_sp"); rerr != nil && err == nil {
 			err = rerr

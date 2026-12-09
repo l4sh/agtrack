@@ -24,6 +24,20 @@ type FileWrite struct {
 	ExpectSHA string
 }
 
+// ApplyWrite performs a pin write-back now, or, inside an enclosing
+// transaction (a batch), once that transaction commits: a batch that rolls
+// back leaves the file as it was.
+func (s *Store) ApplyWrite(w *FileWrite) error {
+	if w == nil {
+		return nil
+	}
+	if s.DB.InTx() {
+		s.DB.WriteAfterCommit(w.Path, w.Data, func() { _ = w.Apply() }) // a failed write is restored by spec sync
+		return nil
+	}
+	return w.Apply()
+}
+
 // Apply writes the file atomically, refusing if it changed since it was read.
 func (w *FileWrite) Apply() error {
 	if w == nil {
@@ -105,7 +119,13 @@ func (s *Store) pinSection(sp, head, sec *row.Row, repoRoot string) *pinResult {
 		src = []byte(head.Str("body"))
 	} else {
 		_, path = s.specFile(sp, repoRoot)
-		src = readFile(path)
+		// A write-back owed to the enclosing transaction (inside a batch) is
+		// what the file will hold: pin against that.
+		if pending, ok := s.DB.PendingWrite(path); ok {
+			src = pending
+		} else {
+			src = readFile(path)
+		}
 		if spec.SHA(src) != head.Str("sha256") {
 			fail(errs.Conflict("%s has changed since v%d; run `agtrack spec sync %s` first, then retry", sp.Str("source_path"), head.Int("n"), sp.Str("slug")))
 		}
@@ -289,7 +309,7 @@ func (s *Store) SpecAddNote(specID int64, in SpecNoteInput) (note *row.Row, pinn
 			keys = append(keys, pr.key)
 		}
 		if pr.write != nil {
-			if e := pr.write.Apply(); e != nil {
+			if e := s.ApplyWrite(pr.write); e != nil {
 				return nil, strings.Join(keys, ", "), false, &PinWriteError{Rel: pr.write.Rel, Err: e}
 			}
 			fileModified = true
@@ -305,7 +325,7 @@ func (s *Store) SpecAddNote(specID int64, in SpecNoteInput) (note *row.Row, pinn
 	})
 	pinned = strings.Join(keys, ", ")
 	if write != nil {
-		if e := write.Apply(); e != nil {
+		if e := s.ApplyWrite(write); e != nil {
 			return note, pinned, fileModified, &PinWriteError{Rel: write.Rel, Err: e}
 		}
 		fileModified = true
@@ -1035,7 +1055,7 @@ func (s *Store) SpecRelink(fromRef, context string, into []string, kind, repoRoo
 			pr = s.pinSection(s.specByID(sp.Int("id")), head, sec, repoRoot)
 		})
 		if pr.write != nil {
-			if e := pr.write.Apply(); e != nil {
+			if e := s.ApplyWrite(pr.write); e != nil {
 				fail(&PinWriteError{Rel: pr.write.Rel, Err: e})
 			}
 			writes = append(writes, pr.key)
