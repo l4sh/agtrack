@@ -26,8 +26,13 @@ import (
 // SpecNoteInput is a comment created from the viewer or `spec note`.
 type SpecNoteInput struct {
 	Section, Quote, Prefix, Suffix, Kind, Body string
-	ParentID                                   int64
-	RepoRoot                                   string
+	// Scope is quote, section, subtree, range or spec; "" infers it: range
+	// with a Span, spec without a Section, quote with a Quote, else section.
+	Scope string
+	// Span is the last section of a range (Section is the first).
+	Span     string
+	ParentID int64
+	RepoRoot string
 }
 
 // SpecStatuses are the values of specs.status.
@@ -561,7 +566,7 @@ type plan struct {
 }
 
 func (s *Store) anchorNoteCounts(anchorID int64) (n, open int64) {
-	r := s.one("SELECT COUNT(*) n, SUM(CASE WHEN resolved_at IS NULL THEN 1 ELSE 0 END) open FROM notes WHERE target_type = 'spec_anchor' AND target_id = ?", anchorID)
+	r := s.one("SELECT COUNT(*) n, SUM(CASE WHEN resolved_at IS NULL THEN 1 ELSE 0 END) open FROM notes WHERE (target_type = 'spec_anchor' AND target_id = ?) OR span_anchor_id = ?", anchorID, anchorID)
 	return r.Int("n"), r.Int("open")
 }
 
@@ -764,7 +769,8 @@ func (s *Store) writeVersion(sp *row.Row, head *row.Row, p *plan, meta gitMeta, 
 }
 
 func (s *Store) recheckQuotes(anchorID int64, body string) {
-	for _, n := range s.q("SELECT id, quote, quote_prefix, quote_suffix FROM notes WHERE target_type = 'spec_anchor' AND target_id = ? AND quote IS NOT NULL", anchorID) {
+	// A range's quote spans sections: no one section's text can confirm it.
+	for _, n := range s.q("SELECT id, quote, quote_prefix, quote_suffix FROM notes WHERE target_type = 'spec_anchor' AND target_id = ? AND quote IS NOT NULL AND (scope IS NULL OR scope <> 'range')", anchorID) {
 		st, _ := spec.LocateQuote(body, n.Str("quote"), n.Str("quote_prefix"), n.Str("quote_suffix"))
 		ok := int64(0)
 		if st == spec.QuoteOK {

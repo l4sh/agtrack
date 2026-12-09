@@ -19,6 +19,7 @@ import (
 type fake struct {
 	mu       sync.Mutex
 	notes    []store.SpecNoteInput
+	reopened []int64 // ReopenNoteThread calls
 	events   []*row.Row
 	diffs    [][2]int // SpecDiff calls (from, to)
 	head     int64    // head revision; default 4
@@ -102,6 +103,12 @@ func (f *fake) SpecExport(id int64, rev int, pins bool) (string, int64, []byte, 
 	return slug, n, []byte(body), nil
 }
 func (f *fake) ResolveNote(id int64, r string, reopen bool) (*row.Row, bool, error) {
+	return row.Of("id", id), true, nil
+}
+func (f *fake) ReopenNoteThread(id int64) (*row.Row, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reopened = append(f.reopened, id)
 	return row.Of("id", id), true, nil
 }
 

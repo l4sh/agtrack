@@ -606,7 +606,7 @@ func TestSpecWatchStreams(t *testing.T) {
 	if code != 0 || len(lines) < 4 || lines[len(lines)-1] != "TERMINAL approved cursor="+regexp.MustCompile(`\d+`).FindString(lines[len(lines)-1]) {
 		t.Fatalf("watch: %d\n%s", code, out)
 	}
-	for _, want := range []string{"spec-note      -        tokens__rotation: is 60s per-client?", "sessions__idle_timeout: 14d too aggressive", "spec-approved", "revision 2; keep grace window configurable"} {
+	for _, want := range []string{"spec-note      -        tokens__rotation [section]: is 60s per-client?", "sessions__idle_timeout [section]: 14d too aggressive", "spec-approved", "revision 2; keep grace window configurable"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("watch output lacks %q:\n%s", want, out)
 		}

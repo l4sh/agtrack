@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/l4sh/agtrack/internal/errs"
 	"github.com/l4sh/agtrack/internal/refs"
@@ -174,19 +175,132 @@ func (s *Store) releaseMode() string {
 	return "manual"
 }
 
-// SpecAddNote creates a comment on a section (pinning it lazily), a reply,
-// or a spec-level build note. The pin's file write-back happens after the
-// transaction; its failure is reported in err only when nothing else failed,
-// wrapped so the caller can tell the note itself was stored.
+// NoteScopes are the values of notes.scope: what a top-level spec comment is
+// about (docs/improvements-2026-12.md §5). Replies carry none.
+var NoteScopes = []string{"quote", "section", "subtree", "range", "spec"}
+
+// RangeQuoteCap bounds the quote of a range comment; a longer selection keeps
+// its head and tail joined by an ellipsis, within the cap.
+const RangeQuoteCap = 4096
+
+// capRangeQuote keeps a range quote within RangeQuoteCap bytes: the first and
+// last (cap-3)/2 bytes, cut on rune boundaries, joined by "…".
+func capRangeQuote(q string) string {
+	if len(q) <= RangeQuoteCap {
+		return q
+	}
+	half := (RangeQuoteCap - len("…")) / 2
+	head, tail := q[:half], q[len(q)-half:]
+	for !utf8.ValidString(head) {
+		head = head[:len(head)-1]
+	}
+	for !utf8.ValidString(tail) {
+		tail = tail[1:]
+	}
+	return head + "…" + tail
+}
+
+// commentScope settles a new comment's scope from its input, refusing
+// combinations that would invent or drop an anchor.
+func commentScope(in SpecNoteInput) string {
+	if in.ParentID != 0 {
+		return "" // a reply belongs to its thread
+	}
+	scope := in.Scope
+	if scope == "" {
+		switch {
+		case in.Span != "":
+			scope = "range"
+		case in.Section == "":
+			scope = "spec"
+		case in.Quote != "":
+			scope = "quote"
+		default:
+			scope = "section"
+		}
+	}
+	switch scope {
+	case "quote":
+		if in.Section == "" || in.Quote == "" {
+			fail(errs.New("a quote comment needs a section and the quoted text"))
+		}
+	case "section", "subtree":
+		if in.Section == "" {
+			fail(errs.New("a %s comment needs a section: spec#section", scope))
+		}
+		if in.Quote != "" {
+			fail(errs.New("a quote belongs to a quote or range comment, not a %s comment", scope))
+		}
+	case "range":
+		if in.Section == "" || in.Span == "" {
+			fail(errs.New("a range comment needs its first and last section: spec#first..last"))
+		}
+	case "spec":
+		if in.Section != "" || in.Quote != "" {
+			fail(errs.New("a whole-spec comment names no section and no quote"))
+		}
+	default:
+		fail(errs.New("invalid comment scope: %s (expected one of %s)", scope, strings.Join(NoteScopes, ", ")))
+	}
+	if scope != "range" && in.Span != "" {
+		fail(errs.New("a last section (..%s) makes a range comment, not a %s comment", in.Span, scope))
+	}
+	return scope
+}
+
+// rangeOrder refuses a range whose ends are one section or run backwards.
+func rangeOrder(in SpecNoteInput, first, last *row.Row) {
+	switch {
+	case last.Int("ordinal") == first.Int("ordinal"):
+		fail(errs.New("a range needs two different sections; comment on %s alone instead", in.Section))
+	case last.Int("ordinal") < first.Int("ordinal"):
+		fail(errs.New("a range runs forward: %s comes after %s; use %s..%s", in.Section, in.Span, in.Span, in.Section))
+	}
+}
+
+// SpecAddNote creates a comment on a section (pinning it lazily), a range of
+// sections (pinning both ends), the whole spec, a reply, or a spec-level
+// build note. Pin file write-backs happen after the transaction; their
+// failure is reported in err only when nothing else failed, wrapped so the
+// caller can tell the note itself was stored.
 func (s *Store) SpecAddNote(specID int64, in SpecNoteInput) (note *row.Row, pinned string, fileModified bool, err error) {
 	defer guard(&err)
+	var keys []string
+	if in.ParentID == 0 && in.Span != "" {
+		commentScope(in) // refuse a bad combination before pinning anything
+		// The last section of a range is pinned first, in its own
+		// transaction and file write, so the first one pins against the
+		// revision that write produced (as relink pins each target in turn).
+		var pr *pinResult
+		s.tx(func() {
+			sp := s.specByID(specID)
+			head, sec := s.oneSection(sp, in.Span)
+			_, first := s.oneSection(sp, in.Section)
+			rangeOrder(in, first, sec)
+			pr = s.pinSection(sp, head, sec, in.RepoRoot)
+		})
+		if pr.minted || pr.write != nil {
+			keys = append(keys, pr.key)
+		}
+		if pr.write != nil {
+			if e := pr.write.Apply(); e != nil {
+				return nil, strings.Join(keys, ", "), false, &PinWriteError{Rel: pr.write.Rel, Err: e}
+			}
+			fileModified = true
+		}
+	}
 	var write *FileWrite
 	s.tx(func() {
-		note, pinned, write = s.specAddNote(s.specByID(specID), in)
+		var key string
+		note, key, write = s.specAddNote(s.specByID(specID), in)
+		if key != "" {
+			keys = append([]string{key}, keys...)
+		}
 	})
+	pinned = strings.Join(keys, ", ")
 	if write != nil {
 		if e := write.Apply(); e != nil {
-			return note, pinned, false, &PinWriteError{Rel: write.Rel, Err: e}
+			return note, pinned, fileModified, &PinWriteError{Rel: write.Rel, Err: e}
 		}
 		fileModified = true
 	}
@@ -221,8 +335,11 @@ func (s *Store) specAddNote(sp *row.Row, in SpecNoteInput) (*row.Row, string, *F
 	if !valid {
 		fail(errs.New("invalid note kind: %s (expected one of %s)", kind, strings.Join(SpecNoteKinds, ", ")))
 	}
+	scope := commentScope(in)
 	targetType, targetID := "spec", sp.Int("id")
 	var pr *pinResult
+	var span any
+	quote := in.Quote
 	quoteOK := any(nil)
 	sectionLabel := ""
 	switch {
@@ -232,15 +349,22 @@ func (s *Store) specAddNote(sp *row.Row, in SpecNoteInput) (*row.Row, string, *F
 			fail(errs.NotFound("note", fmt.Sprint(in.ParentID), "no such note on spec %s: %d", sp.Str("slug"), in.ParentID))
 		}
 		targetType, targetID = parent.Str("target_type"), parent.Int("target_id")
-	case in.Section == "" && kind == "build-note":
-	case in.Section == "":
-		fail(errs.New("a spec comment needs a section (or --reply)"))
+	case scope == "spec":
 	default:
 		head, sec := s.oneSection(sp, in.Section)
+		if scope == "range" {
+			_, last := s.oneSection(sp, in.Span)
+			rangeOrder(in, sec, last)
+			if last.IsNull("anchor_id") {
+				fail(errs.Conflict("%s lost its pin while this comment was written; retry", in.Span))
+			}
+			span = last.Int("anchor_id")
+			quote = capRangeQuote(quote)
+		}
 		pr = s.pinSection(sp, head, sec, in.RepoRoot)
 		targetType, targetID = "spec_anchor", pr.anchorID
-		if in.Quote != "" {
-			st, _ := spec.LocateQuote(pr.section.Str("body"), in.Quote, in.Prefix, in.Suffix)
+		if quote != "" && scope == "quote" {
+			st, _ := spec.LocateQuote(pr.section.Str("body"), quote, in.Prefix, in.Suffix)
 			quoteOK = int64(0)
 			if st == spec.QuoteOK {
 				quoteOK = int64(1)
@@ -261,10 +385,10 @@ func (s *Store) specAddNote(sp *row.Row, in SpecNoteInput) (*row.Row, string, *F
 		released = now
 	}
 	head := s.headVersion(sp)
-	id := s.insert(`INSERT INTO notes (uid, target_type, target_id, body, actor, created_at, kind, parent_id, quote, quote_prefix, quote_suffix, quote_ok, version_id, released_at)
- VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	id := s.insert(`INSERT INTO notes (uid, target_type, target_id, body, actor, created_at, kind, parent_id, quote, quote_prefix, quote_suffix, quote_ok, version_id, released_at, scope, span_anchor_id)
+ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		NewUID(), targetType, targetID, body, nullable(s.Actor), now, kind, nullableID(in.ParentID),
-		nullable(in.Quote), nullable(in.Prefix), nullable(in.Suffix), quoteOK, head.Int("id"), released)
+		nullable(quote), nullable(in.Prefix), nullable(in.Suffix), quoteOK, head.Int("id"), released, nullable(scope), span)
 	detail := firstLine(body)
 	if sectionLabel != "" {
 		detail = sectionLabel + ": " + detail
@@ -330,7 +454,22 @@ func (s *Store) viewerNote(sp *row.Row, n *row.Row) *row.Row {
 	if !n.IsNull("quote_ok") {
 		quoteOK = n.Int("quote_ok") == 1
 	}
-	return row.Of("id", n.Int("id"), "section", section, "anchor", anchor, "kind", n.Str("kind"), "body", n.Str("body"),
+	// A comment is orphaned when a section it is anchored to left the spec;
+	// a range is orphaned when either end did.
+	orphaned := n.Str("target_type") == "spec_anchor" && section == nil
+	var span, spanAnchor any
+	if !n.IsNull("span_anchor_id") {
+		if a := s.one("SELECT key FROM spec_anchors WHERE id = ?", n.Int("span_anchor_id")); a != nil {
+			spanAnchor = a.Str("key")
+		}
+		if sec := s.anchorHeadSection(sp, n.Int("span_anchor_id")); sec != nil {
+			span = sec.Str("path_slug")
+		} else {
+			orphaned = true
+		}
+	}
+	return row.Of("id", n.Int("id"), "section", section, "anchor", anchor, "scope", n.Get("scope"), "span", span, "span_anchor", spanAnchor,
+		"orphaned", orphaned, "kind", n.Str("kind"), "body", n.Str("body"),
 		"actor", n.Get("actor"), "created_at", n.Str("created_at"), "quote", n.Get("quote"), "quote_ok", quoteOK,
 		"parent_id", n.Get("parent_id"), "resolved_at", n.Get("resolved_at"), "resolved_by", n.Get("resolved_by"),
 		"released", !n.IsNull("released_at"))
@@ -341,28 +480,107 @@ func (s *Store) viewerNote(sp *row.Row, n *row.Row) *row.Row {
 func (s *Store) SpecNotes(specID int64, section string, openOnly bool) (out []*row.Row, err error) {
 	defer guard(&err)
 	sp := s.specByID(specID)
-	var anchorIDs []int64
+	// The whole spec: its sections' comments and those on the spec itself.
+	q, args := "SELECT * FROM notes WHERE "+specCommentsWhere, []any{specID, specID}
 	if section != "" {
+		// One section: the comments anchored to it, ranges ending there included.
 		_, sec := s.oneSection(sp, section)
 		if sec.IsNull("anchor_id") {
 			return []*row.Row{}, nil
 		}
-		anchorIDs = []int64{sec.Int("anchor_id")}
-	} else {
-		for _, a := range s.q("SELECT id FROM spec_anchors WHERE spec_id = ?", specID) {
-			anchorIDs = append(anchorIDs, a.Int("id"))
-		}
+		q = "SELECT * FROM notes WHERE ((target_type = 'spec_anchor' AND target_id = ?) OR span_anchor_id = ?)"
+		args = []any{sec.Int("anchor_id"), sec.Int("anchor_id")}
 	}
 	out = []*row.Row{}
-	if len(anchorIDs) == 0 {
-		return out, nil
-	}
-	q := "SELECT * FROM notes WHERE target_type = 'spec_anchor' AND target_id IN (" + marks(len(anchorIDs)) + ")"
 	if openOnly {
 		q += " AND resolved_at IS NULL"
 	}
-	for _, n := range s.q(q+" ORDER BY COALESCE(parent_id, id), id", ids64(anchorIDs)...) {
+	for _, n := range s.q(q+" ORDER BY COALESCE(parent_id, id), id", args...) {
 		out = append(out, s.viewerNote(sp, n))
+	}
+	return out, nil
+}
+
+// SectionCoverNotes lists the open comments that cover a section: its own,
+// subtree comments on its ancestors, ranges spanning it, and comments on the
+// whole spec (docs/improvements-2026-12.md §5), oldest thread first. Each row
+// is the viewer note plus "covers": section, subtree, range or spec — the
+// scope through which the thread reaches the section.
+func (s *Store) SectionCoverNotes(specID, sectionID int64) (out []*row.Row, err error) {
+	defer guard(&err)
+	sp := s.specByID(specID)
+	sec := s.one(sectionCols+" WHERE s.id = ?", sectionID)
+	if sec == nil {
+		fail(errs.NotFound("section", fmt.Sprint(sectionID), "no such section: %d", sectionID))
+	}
+	ordinalOf := map[int64]int64{} // anchor -> ordinal in this section's version
+	byID := map[int64]*row.Row{}
+	for _, r := range s.versionSections(sec.Int("version_id")) {
+		byID[r.Int("id")] = r
+		if !r.IsNull("anchor_id") {
+			ordinalOf[r.Int("anchor_id")] = r.Int("ordinal")
+		}
+	}
+	ancestors := map[int64]bool{}
+	for p := sec; p != nil && !p.IsNull("parent_id"); {
+		p = byID[p.Int("parent_id")]
+		if p != nil && !p.IsNull("anchor_id") {
+			ancestors[p.Int("anchor_id")] = true
+		}
+	}
+	own := int64(-1)
+	if !sec.IsNull("anchor_id") {
+		own = sec.Int("anchor_id")
+	}
+	at := sec.Int("ordinal")
+	covers := func(root *row.Row) string {
+		scope, target := root.Str("scope"), root.Int("target_id")
+		if root.Str("target_type") == "spec" {
+			return "spec"
+		}
+		switch {
+		case target == own && scope == "subtree":
+			return "subtree"
+		case target == own && scope == "range":
+			return "range"
+		case target == own:
+			return "section"
+		case scope == "subtree" && ancestors[target]:
+			return "subtree"
+		case scope == "range" && !root.IsNull("span_anchor_id"):
+			first, ok1 := ordinalOf[target]
+			last, ok2 := ordinalOf[root.Int("span_anchor_id")]
+			if ok1 && ok2 && first <= at && at <= last {
+				return "range"
+			}
+		}
+		return ""
+	}
+	roots := map[int64]string{}
+	out = []*row.Row{}
+	for _, n := range s.q("SELECT * FROM notes WHERE resolved_at IS NULL AND kind NOT IN ('approval','build-note') AND "+specCommentsWhere+" ORDER BY COALESCE(parent_id, id), id", specID, specID) {
+		rootID := n.Int("id")
+		if !n.IsNull("parent_id") {
+			rootID = n.Int("parent_id")
+		}
+		how, seen := roots[rootID]
+		if !seen {
+			root := n
+			if rootID != n.Int("id") {
+				root = s.one("SELECT * FROM notes WHERE id = ?", rootID)
+				for depth := 0; root != nil && !root.IsNull("parent_id") && depth < 50; depth++ {
+					root = s.one("SELECT * FROM notes WHERE id = ?", root.Int("parent_id"))
+				}
+			}
+			if root != nil {
+				how = covers(root)
+			}
+			roots[rootID] = how
+		}
+		if how == "" {
+			continue
+		}
+		out = append(out, s.viewerNote(sp, n).Set("covers", how))
 	}
 	return out, nil
 }
@@ -829,6 +1047,8 @@ func (s *Store) SpecRelink(fromRef, context string, into []string, kind, repoRoo
 				links += n
 			} else {
 				n, _ := s.exec("UPDATE notes SET target_id = ? WHERE target_type = 'spec_anchor' AND target_id = ?", to.Int("id"), from.Int("id")).RowsAffected()
+				notes += n
+				n, _ = s.exec("UPDATE notes SET span_anchor_id = ? WHERE span_anchor_id = ?", to.Int("id"), from.Int("id")).RowsAffected()
 				notes += n
 				n, _ = s.exec("UPDATE OR IGNORE spec_task_links SET anchor_id = ? WHERE anchor_id = ?", to.Int("id"), from.Int("id")).RowsAffected()
 				links += n

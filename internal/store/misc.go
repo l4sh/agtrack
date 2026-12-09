@@ -433,7 +433,16 @@ func (s *Store) DeleteNote(id int64) (err error) {
 // ResolveNote marks a note resolved (idempotent: resolving a resolved note
 // changes nothing). changed reports whether anything was written.
 func (s *Store) ResolveNote(id int64, rationale string, reopen bool) (r *row.Row, changed bool, err error) {
-	r, changed, _, err = s.ResolveNoteThread(id, rationale, reopen)
+	r, changed, _, err = s.resolveNoteThread(id, rationale, reopen, false)
+	return r, changed, err
+}
+
+// ReopenNoteThread reopens a note and, for a spec comment, the replies its
+// resolve cascaded to (resolved at the same instant by the same actor with
+// no rationale of their own): the viewer's undo of a one-step resolve puts
+// the thread back as it was. `note reopen` keeps reopening the note alone.
+func (s *Store) ReopenNoteThread(id int64) (r *row.Row, changed bool, err error) {
+	r, changed, _, err = s.resolveNoteThread(id, "", true, true)
 	return r, changed, err
 }
 
@@ -444,6 +453,10 @@ func (s *Store) ResolveNote(id int64, rationale string, reopen bool) (r *row.Row
 // It also sweeps the open replies of a spec note that is already resolved.
 // Reopening touches the note alone, and task/project notes never cascade.
 func (s *Store) ResolveNoteThread(id int64, rationale string, reopen bool) (r *row.Row, changed bool, cascaded int, err error) {
+	return s.resolveNoteThread(id, rationale, reopen, false)
+}
+
+func (s *Store) resolveNoteThread(id int64, rationale string, reopen, withReplies bool) (r *row.Row, changed bool, cascaded int, err error) {
 	defer guard(&err)
 	s.tx(func() {
 		n := s.one("SELECT * FROM notes WHERE id = ?", id)
@@ -451,6 +464,12 @@ func (s *Store) ResolveNoteThread(id int64, rationale string, reopen bool) (r *r
 			fail(errs.NotFound("note", fmt.Sprint(id), "no such note: %d", id))
 		}
 		taskID, projectID := s.noteScope(n)
+		spec := n.Str("target_type") == "spec_anchor" ||
+			(n.Str("target_type") == "spec" && n.Str("kind") != "approval" && n.Str("kind") != "build-note")
+		const thread = `WITH RECURSIVE thread(id) AS (
+  SELECT id FROM notes WHERE parent_id = ?
+  UNION ALL SELECT n.id FROM notes n JOIN thread t ON n.parent_id = t.id)
+`
 		if reopen {
 			if n.IsNull("resolved_at") {
 				return
@@ -458,6 +477,14 @@ func (s *Store) ResolveNoteThread(id int64, rationale string, reopen bool) (r *r
 			s.exec("UPDATE notes SET resolved_at = NULL, resolved_by = NULL, resolution = NULL WHERE id = ?", id)
 			s.event("note", id, "note-reopened", nil, taskID, projectID, "")
 			changed = true
+			if !spec || !withReplies {
+				return
+			}
+			for _, c := range s.q(thread+`SELECT id FROM notes WHERE id IN (SELECT id FROM thread) AND resolved_at = ? AND resolved_by IS ? AND resolution IS NULL ORDER BY id`,
+				id, n.Str("resolved_at"), n.Get("resolved_by")) {
+				s.exec("UPDATE notes SET resolved_at = NULL, resolved_by = NULL WHERE id = ?", c.Int("id"))
+				s.event("note", c.Int("id"), "note-reopened", fmt.Sprintf("reopened with #%d", id), taskID, projectID, "")
+			}
 			return
 		}
 		now := refs.NowISO()
@@ -471,13 +498,10 @@ func (s *Store) ResolveNoteThread(id int64, rationale string, reopen bool) (r *r
 			s.event("note", id, "note-resolved", detail, taskID, projectID, "")
 			changed = true
 		}
-		if n.Str("target_type") != "spec_anchor" {
+		if !spec {
 			return
 		}
-		for _, c := range s.q(`WITH RECURSIVE thread(id) AS (
-  SELECT id FROM notes WHERE parent_id = ?
-  UNION ALL SELECT n.id FROM notes n JOIN thread t ON n.parent_id = t.id)
-SELECT id FROM notes WHERE id IN (SELECT id FROM thread) AND resolved_at IS NULL ORDER BY id`, id) {
+		for _, c := range s.q(thread+`SELECT id FROM notes WHERE id IN (SELECT id FROM thread) AND resolved_at IS NULL ORDER BY id`, id) {
 			s.exec("UPDATE notes SET resolved_at = ?, resolved_by = ? WHERE id = ?", now, nullable(s.Actor), c.Int("id"))
 			s.event("note", c.Int("id"), "note-resolved", fmt.Sprintf("resolved with #%d", id), taskID, projectID, "")
 			cascaded++

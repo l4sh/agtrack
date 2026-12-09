@@ -81,9 +81,10 @@ func specTree() *argp.Command {
 				Flags: []argp.Flag{proj, {Long: "--top", Kind: argp.PositiveInt, Default: 10, Metavar: "N"},
 					{Long: "--with", Metavar: "LIST", Help: "notes,tasks"}, {Long: "--anchors", Kind: argp.Bool, Help: "print bare section refs"},
 					{Long: "--query-syntax", Choices: []string{"literal", "fts5"}, Default: "literal", Help: "fts5 passes the query to FTS5 unescaped"}}},
-			{Name: "note", Help: "comment on a section (pins it lazily), or reply with --reply", Run: Handler(specNote),
-				Args: []argp.Arg{{Name: "section", Help: "spec#section (with --reply: the first word of the body)"}, {Name: "body", NArgs: "*"}},
+			{Name: "note", Help: "comment on a section, a range (spec#a..b) or the whole spec (pins lazily), or reply with --reply", Run: Handler(specNote),
+				Args: []argp.Arg{{Name: "section", Help: "spec#section, spec#first..last, or spec for the whole spec (with --reply: the first word of the body)"}, {Name: "body", NArgs: "*"}},
 				Flags: []argp.Flag{{Long: "--kind", Choices: store.SpecNoteKinds, Help: "note (default), question, decision, blocker, handoff, build-note"},
+					{Long: "--subtree", Kind: argp.Bool, Help: "the comment covers the section and every section under it"},
 					{Long: "--quote", Help: "the exact text the note is about"}, {Long: "--prefix", Help: "text just before the quote"},
 					{Long: "--suffix", Help: "text just after the quote"}, {Long: "--reply", Kind: argp.Int, Metavar: "ID", Help: "reply to a note"}}},
 			{Name: "notes", Help: "comments on a spec or a section", Run: Handler(specNotes),
@@ -715,6 +716,27 @@ func (c *Ctx) printSection(obj *row.Row) {
 
 var noteMarks = map[string]string{"question": "?", "blocker": "!", "decision": "=", "handoff": ">", "build-note": "+", "approval": "✓", "note": "-"}
 
+// noteTarget names what a spec comment is about on one line: "tokens",
+// "tokens..rollout" (a range), "tokens (and below)" (a subtree), "@pin" for
+// a section that left the spec, "" for the whole spec.
+func noteTarget(n *row.Row) string {
+	sec := n.Str("section")
+	if sec == "" && n.Str("anchor") != "" {
+		sec = "@" + n.Str("anchor")
+	}
+	switch n.Str("scope") {
+	case "range":
+		end := n.Str("span")
+		if end == "" && n.Str("span_anchor") != "" {
+			end = "@" + n.Str("span_anchor")
+		}
+		return sec + ".." + end
+	case "subtree":
+		return sec + " (and below)"
+	}
+	return sec
+}
+
 func (c *Ctx) printNote(n *row.Row, withSection bool) {
 	mark := noteMarks[n.Str("kind")]
 	if !n.IsNull("parent_id") {
@@ -726,9 +748,9 @@ func (c *Ctx) printNote(n *row.Row, withSection bool) {
 	}
 	body := strings.ReplaceAll(n.Str("body"), "\n", " ")
 	if withSection && n.IsNull("parent_id") {
-		sec := n.Str("section")
+		sec := noteTarget(n)
 		if sec == "" {
-			sec = "@" + n.Str("anchor")
+			sec = "(whole spec)"
 		}
 		body = sec + ": " + body
 	}
@@ -931,14 +953,24 @@ func specNote(c *Ctx) error {
 		specID = id
 	} else {
 		if len(words) < 2 {
-			return errs.Usage("spec note needs a section and a body: agtrack spec note auth#tokens__rotation \"...\"")
+			return errs.Usage("spec note needs a target and a body: agtrack spec note auth#tokens \"...\" (also auth#tokens..rollout, auth#tokens --subtree, or auth for the whole spec)")
 		}
 		sr, err := store.ParseSpecRef(words[0])
 		if err != nil {
 			return err
 		}
-		if sr.Section == "" && in.Kind != "build-note" {
-			return errs.New("%s names a spec, not a section: use %s#<section>", words[0], words[0])
+		// spec#first..last is a range; a bare spec is a whole-spec comment.
+		if first, last, ok := strings.Cut(sr.Section, ".."); ok {
+			if first == "" || last == "" {
+				return errs.Usage("a range names its first and last section: %s#<first>..<last>", sr.Slug)
+			}
+			sr.Section, in.Span = first, last
+		}
+		if c.Bool("subtree") {
+			if sr.Section == "" || in.Span != "" {
+				return errs.Usage("--subtree widens a comment on one section: agtrack spec note %s#<section> --subtree \"...\"", sr.Slug)
+			}
+			in.Scope = "subtree"
 		}
 		sp, err := c.S.ResolveSpec(words[0], c.Context)
 		if err != nil {
@@ -964,10 +996,11 @@ func specNote(c *Ctx) error {
 		c.println(note.Int("id"))
 	} else {
 		where := sp.Str("slug")
-		if note.Str("section") != "" {
-			where += "#" + note.Str("section")
-		} else if note.Str("anchor") != "" {
-			where += "#" + note.Str("anchor")
+		if t := noteTarget(note); t != "" {
+			where += "#" + t
+		}
+		if note.Str("scope") == "spec" {
+			where += " (whole spec)"
 		}
 		state := "unresolved"
 		if note.Str("kind") == "build-note" {
@@ -980,7 +1013,7 @@ func specNote(c *Ctx) error {
 		} else {
 			c.printf("note %d on %s (%s)\n", note.Int("id"), where, state)
 		}
-		if q := note.Str("quote"); q != "" && note.Get("quote_ok") != true {
+		if q := note.Str("quote"); q != "" && note.Str("scope") == "quote" && note.Get("quote_ok") != true {
 			c.warnf("warning: the quote %q was not found in the section text", q)
 		}
 	}
@@ -1032,7 +1065,7 @@ func specCheck(c *Ctx) error {
 	if len(hit.Sections) != 1 {
 		return errs.New("%s matches %d sections; check one at a time", c.Str("section"), len(hit.Sections))
 	}
-	extra, err := c.S.SectionExtras(hit.Spec.Int("id"), sec.Int("id"), map[string]bool{"notes": true, "tasks": true})
+	extra, err := c.S.SectionExtras(hit.Spec.Int("id"), sec.Int("id"), map[string]bool{"tasks": true})
 	if err != nil {
 		return err
 	}
@@ -1041,16 +1074,25 @@ func specCheck(c *Ctx) error {
 		return err
 	}
 	var issues []string
-	var open []*row.Row
-	for _, n := range extra.Get("notes").([]*row.Row) {
-		if n.IsNull("resolved_at") && n.Str("kind") != "build-note" {
-			open = append(open, n)
-		}
+	// Every open comment that covers the section: its own, its ancestors'
+	// subtree comments, ranges across it and whole-spec comments.
+	open, err := c.S.SectionCoverNotes(hit.Spec.Int("id"), sec.Int("id"))
+	if err != nil {
+		return err
 	}
 	if len(open) > 0 {
 		var parts []string
 		for _, n := range open {
-			parts = append(parts, fmt.Sprintf("%d, %s, %s", n.Int("id"), strOr(n.Get("actor")), n.Str("kind")))
+			p := fmt.Sprintf("%d, %s, %s", n.Int("id"), strOr(n.Get("actor")), n.Str("kind"))
+			if n.IsNull("parent_id") {
+				switch n.Str("covers") {
+				case "spec":
+					p += ", whole spec"
+				case "subtree", "range":
+					p += ", " + noteTarget(n)
+				}
+			}
+			parts = append(parts, p)
 		}
 		issues = append(issues, fmt.Sprintf("%s (%s)", plural(int64(len(open)), "unresolved note", "unresolved notes"), strings.Join(parts, "; ")))
 	}
@@ -1679,13 +1721,18 @@ func (sw *specWaiter) deliver(eventID int64, n *row.Row) {
 		}
 	}
 	sw.comments = append(sw.comments, n)
-	target := n.Str("section")
+	target := noteTarget(n)
 	if target == "" {
-		target = "@" + n.Str("anchor")
+		target = sw.sp.Str("slug")
+	}
+	label := target
+	if sc := n.Str("scope"); sc != "" {
+		label += " [" + sc + "]"
 	}
 	if !sw.await {
-		sw.line(eventID, "spec-note", n.Str("actor"), target+": "+n.Str("body"))
-		sw.jsonLine(row.Of("event", eventID, "action", "spec-note", "actor", n.Get("actor"), "target", target, "note", n, "cursor", eventID))
+		sw.line(eventID, "spec-note", n.Str("actor"), label+": "+n.Str("body"))
+		sw.jsonLine(row.Of("event", eventID, "action", "spec-note", "actor", n.Get("actor"), "target", target, "scope", n.Get("scope"),
+			"note", n, "cursor", eventID))
 	}
 }
 

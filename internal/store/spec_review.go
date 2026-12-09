@@ -17,13 +17,19 @@ func (s *Store) specAnchorIDsSQL() string {
 	return "SELECT id FROM spec_anchors WHERE spec_id = ?"
 }
 
+// specCommentsWhere selects a spec's review comments: those on its sections
+// and those on the spec itself, which are neither approvals nor build notes.
+// It takes the spec id twice.
+const specCommentsWhere = "((target_type = 'spec_anchor' AND target_id IN (SELECT id FROM spec_anchors WHERE spec_id = ?))" +
+	" OR (target_type = 'spec' AND target_id = ? AND kind NOT IN ('approval','build-note')))"
+
 // pendingComments counts comments not yet released to waiting agents.
 func (s *Store) pendingComments(specID int64) int64 {
-	return s.count("SELECT COUNT(*) FROM notes WHERE released_at IS NULL AND target_type = 'spec_anchor' AND target_id IN ("+s.specAnchorIDsSQL()+")", specID)
+	return s.count("SELECT COUNT(*) FROM notes WHERE released_at IS NULL AND "+specCommentsWhere, specID, specID)
 }
 
 func (s *Store) openNoteCount(specID int64) int64 {
-	return s.count("SELECT COUNT(*) FROM notes WHERE resolved_at IS NULL AND kind NOT IN ('approval','build-note') AND target_type = 'spec_anchor' AND target_id IN ("+s.specAnchorIDsSQL()+")", specID)
+	return s.count("SELECT COUNT(*) FROM notes WHERE resolved_at IS NULL AND kind NOT IN ('approval','build-note') AND "+specCommentsWhere, specID, specID)
 }
 
 func (s *Store) latestApproval(sp *row.Row) *row.Row {
@@ -127,8 +133,8 @@ func (s *Store) release(sp *row.Row) (int, int64) {
 	now := refs.NowISO()
 	id := s.event("spec", sp.Int("id"), "spec-released", fmt.Sprintf("%s: %d comment(s)", sp.Str("slug"), pending), 0, sp.Int("project_id"), now)
 	// release_event names the batch exactly; watchers expand the release by it.
-	n, _ := s.exec("UPDATE notes SET released_at = ?, release_event = ? WHERE released_at IS NULL AND target_type = 'spec_anchor' AND target_id IN ("+s.specAnchorIDsSQL()+")",
-		now, id, sp.Int("id")).RowsAffected()
+	n, _ := s.exec("UPDATE notes SET released_at = ?, release_event = ? WHERE released_at IS NULL AND "+specCommentsWhere,
+		now, id, sp.Int("id"), sp.Int("id")).RowsAffected()
 	return int(n), id
 }
 
@@ -295,7 +301,7 @@ func (s *Store) SpecReleasedOpen(specID int64) (out []*row.Row, err error) {
 	defer guard(&err)
 	sp := s.specByID(specID)
 	out = []*row.Row{}
-	for _, n := range s.q("SELECT * FROM notes WHERE released_at IS NOT NULL AND resolved_at IS NULL AND kind NOT IN ('build-note','approval') AND target_type = 'spec_anchor' AND target_id IN ("+s.specAnchorIDsSQL()+") ORDER BY id", specID) {
+	for _, n := range s.q("SELECT * FROM notes WHERE released_at IS NOT NULL AND resolved_at IS NULL AND kind NOT IN ('build-note','approval') AND "+specCommentsWhere+" ORDER BY id", specID, specID) {
 		out = append(out, s.viewerNote(sp, n))
 	}
 	return out, nil

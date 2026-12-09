@@ -56,6 +56,7 @@ type Backend interface {
 	SpecEventsAfter(specID, after int64, limit int) ([]*row.Row, error)
 	SpecNoteBelongs(specID, noteID int64) (bool, error)
 	ResolveNote(id int64, rationale string, reopen bool) (*row.Row, bool, error)
+	ReopenNoteThread(id int64) (*row.Row, bool, error)
 	SpecDiff(specID int64, from, to int) ([]*row.Row, error)
 	SpecVersions(specID int64) ([]*row.Row, error)
 	SpecExport(specID int64, rev int, pins bool) (slug string, n int64, body []byte, err error)
@@ -477,7 +478,7 @@ func requireJSON(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// api routes /api/spec/{spec}[/tasks|/diff|/markdown|/note|/note/{id}/resolve|/release|/approve].
+// api routes /api/spec/{spec}[/tasks|/diff|/markdown|/note|/note/{id}/resolve|/note/{id}/reopen|/release|/approve].
 // Under spec serve the server is bound to one spec and {spec} must name it.
 func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 	specPart, tail, _ := strings.Cut(rest, "/")
@@ -528,6 +529,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 	case tail == "note" && r.Method == http.MethodPost:
 		var in struct {
 			Section, Quote, Prefix, Suffix, Kind, Body string
+			Scope, Span                                string
 			ParentID                                   *int64 `json:"parent_id"`
 		}
 		if !decode(w, r, &in) {
@@ -557,7 +559,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 		var err error
 		s.withLock(func() {
 			note, pinned, modified, err = s.o.Store.SpecAddNote(id, store.SpecNoteInput{Section: in.Section, Quote: in.Quote,
-				Prefix: in.Prefix, Suffix: in.Suffix, Kind: kind, Body: in.Body, ParentID: parent, RepoRoot: s.o.RepoRoot})
+				Scope: in.Scope, Span: in.Span, Prefix: in.Prefix, Suffix: in.Suffix, Kind: kind, Body: in.Body, ParentID: parent, RepoRoot: s.o.RepoRoot})
 		})
 		if err != nil {
 			storeErr(w, err)
@@ -568,9 +570,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 			p = pinned
 		}
 		writeJSON(w, http.StatusCreated, row.Of("note", note, "pinned", p, "file_modified", modified))
-	case strings.HasPrefix(tail, "note/") && strings.HasSuffix(tail, "/resolve") && r.Method == http.MethodPost:
-		nid, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(tail, "note/"), "/resolve"), 10, 64)
-		if err != nil {
+	case strings.HasPrefix(tail, "note/") && r.Method == http.MethodPost &&
+		(strings.HasSuffix(tail, "/resolve") || strings.HasSuffix(tail, "/reopen")):
+		// resolve, or reopen (the viewer's undo): both answer with the note.
+		idPart, action, _ := strings.Cut(strings.TrimPrefix(tail, "note/"), "/")
+		nid, err := strconv.ParseInt(idPart, 10, 64)
+		if err != nil || nid <= 0 {
 			writeErr(w, http.StatusNotFound, "not_found", "no such note")
 			return
 		}
@@ -586,7 +591,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 			if !ok {
 				return nil, errs.NotFound("note", fmt.Sprint(nid), "no such note on this spec: %d", nid)
 			}
-			if _, _, err := s.o.Store.ResolveNote(nid, in.Note, false); err != nil {
+			if action == "reopen" {
+				_, _, err = s.o.Store.ReopenNoteThread(nid)
+			} else {
+				_, _, err = s.o.Store.ResolveNote(nid, in.Note, false)
+			}
+			if err != nil {
 				return nil, err
 			}
 			model, err := s.o.Store.SpecModel(id)
