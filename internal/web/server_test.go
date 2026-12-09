@@ -26,6 +26,7 @@ type fake struct {
 	// emptyAbove: SpecDiff from a revision above this reports no changes
 	// (pin-only revisions); 0 = never.
 	emptyAbove int
+	exportSlug string // SpecExport's slug; default "auth"
 }
 
 func (f *fake) SpecModel(id int64) (*row.Row, error) {
@@ -82,6 +83,24 @@ func (f *fake) SpecEventsAfter(id, after int64, limit int) ([]*row.Row, error) {
 	return out, nil
 }
 func (f *fake) SpecNoteBelongs(id, nid int64) (bool, error) { return nid == 1, nil }
+func (f *fake) SpecExport(id int64, rev int, pins bool) (string, int64, []byte, error) {
+	if rev > 9 {
+		return "", 0, nil, errs.NotFound("spec", "auth", "no such revision: auth@%d", rev)
+	}
+	n := int64(rev)
+	if n == 0 {
+		n = 4
+	}
+	slug := "auth"
+	if f.exportSlug != "" {
+		slug = f.exportSlug
+	}
+	body := "<!-- agtrack:id grace-policy -->\n# Auth\n"
+	if !pins {
+		body = "# Auth\n"
+	}
+	return slug, n, []byte(body), nil
+}
 func (f *fake) ResolveNote(id int64, r string, reopen bool) (*row.Row, bool, error) {
 	return row.Of("id", id), true, nil
 }

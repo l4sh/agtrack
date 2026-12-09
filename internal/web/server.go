@@ -58,6 +58,7 @@ type Backend interface {
 	ResolveNote(id int64, rationale string, reopen bool) (*row.Row, bool, error)
 	SpecDiff(specID int64, from, to int) ([]*row.Row, error)
 	SpecVersions(specID int64) ([]*row.Row, error)
+	SpecExport(specID int64, rev int, pins bool) (slug string, n int64, body []byte, err error)
 }
 
 // Modes of a serving session.
@@ -476,7 +477,7 @@ func requireJSON(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// api routes /api/spec/{spec}[/tasks|/diff|/note|/note/{id}/resolve|/release|/approve].
+// api routes /api/spec/{spec}[/tasks|/diff|/markdown|/note|/note/{id}/resolve|/release|/approve].
 // Under spec serve the server is bound to one spec and {spec} must name it.
 func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 	specPart, tail, _ := strings.Cut(rest, "/")
@@ -522,6 +523,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 			}
 		}
 		s.locked(w, func() (any, error) { return s.diff(id, from, to) })
+	case tail == "markdown" && r.Method == http.MethodGet:
+		s.markdown(w, r, id)
 	case tail == "note" && r.Method == http.MethodPost:
 		var in struct {
 			Section, Quote, Prefix, Suffix, Kind, Body string
@@ -632,6 +635,61 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 	}
 }
 
+// markdown is GET /api/spec/{spec}/markdown?rev=N&pins=0|1: one revision's
+// text as a download. The file name is built from the slug (already
+// [a-z0-9-], filtered again here) and the revision number only, never from
+// the title, so nothing user-written reaches the header.
+func (s *Server) markdown(w http.ResponseWriter, r *http.Request, id int64) {
+	q := r.URL.Query()
+	rev := 0
+	if v := q.Get("rev"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			writeErr(w, http.StatusBadRequest, errs.TokInvalidArgument, "rev must be a revision number ≥ 1")
+			return
+		}
+		rev = n
+	}
+	pins := true
+	switch q.Get("pins") {
+	case "", "1":
+	case "0":
+		pins = false
+	default:
+		writeErr(w, http.StatusBadRequest, errs.TokInvalidArgument, "pins must be 0 or 1")
+		return
+	}
+	var slug string
+	var n int64
+	var body []byte
+	var err error
+	s.withLock(func() { slug, n, body, err = s.o.Store.SpecExport(id, rev, pins) })
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/markdown; charset=utf-8")
+	h.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-r%d.md"`, safeSlug(slug), n))
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(http.StatusOK)
+	w.Write(body)
+}
+
+// safeSlug keeps [a-z0-9-] and replaces anything else with '-'.
+func safeSlug(slug string) string {
+	b := []byte(slug)
+	for i, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			b[i] = '-'
+		}
+	}
+	if len(b) == 0 {
+		return "spec"
+	}
+	return string(b)
+}
+
 // diff compares two revisions for the page. to defaults to the head; from to
 // the approved revision when it is older than to, else to-1 — stepping further
 // back past revisions that change no section (a lazy pin adds a revision that
@@ -669,7 +727,8 @@ func (s *Server) diff(id int64, from, to int) (any, error) {
 	}
 	vs := make([]*row.Row, 0, len(versions))
 	for _, v := range versions {
-		vs = append(vs, row.Of("n", v.Int("n"), "imported_at", v.Get("imported_at"), "actor", v.Get("actor")))
+		vs = append(vs, row.Of("n", v.Int("n"), "imported_at", v.Get("imported_at"), "actor", v.Get("actor"),
+			"git_branch", v.Get("git_branch"), "uncommitted", v.Get("uncommitted") == true))
 	}
 	out := row.Of("from", int64(from), "to", int64(to), "head", int64(head), "approved_revision", nilIfZero(approved),
 		"versions", vs, "changes", []*row.Row{})

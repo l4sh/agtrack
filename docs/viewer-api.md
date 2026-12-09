@@ -62,7 +62,11 @@ connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-
     "approval": {"id": 50, "by": "alex", "at": "2026-09-29T14:08:11Z",
                  "revision": 6, "note": "ship it"} ,
     "approval_stale": false,
-    "pending_comments": 2
+    "pending_comments": 2,
+    "storage": "file", "superseded_by": null, "retired": null,
+    "uncommitted": false, "git_branch": "main",
+    "revisions": [{"n": 6, "imported_at": "…", "actor": "codex",
+                   "git_branch": "main", "uncommitted": false}]
   },
   "front_matter": {"title": "Authentication v2", "owner": "alex"},
   "sections": [
@@ -107,6 +111,14 @@ connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-
 - Sections of an orphaned pin are not in `sections`; their notes carry `"section": null` and
   `"anchor": "<key>"`, and the page lists them under "Orphaned".
 - `notes` holds every note on the spec's anchors (open and resolved); replies have `parent_id`.
+- `storage` is `file` or `stored` (no file: `source_path` is null; the page shows "stored in
+  agtrack"). `status` is `draft|active|superseded|archived`; a retired spec (`superseded`,
+  `archived`) refuses writes with `409 conflict`, `superseded_by` names its successor's ref
+  (or null), and `retired` is `{"by", "at", "detail"}` from the retirement (null otherwise).
+- `uncommitted` and `git_branch` describe the head revision: imported from a file that
+  differed from HEAD, and the branch checked out then (null when detached or stored).
+  `revisions` lists every revision with the same two fields, oldest first. An approval
+  carries `uncommitted` for the revision it approved.
 
 ## GET /api/spec/{spec}/tasks
 
@@ -154,6 +166,27 @@ revision returns `"from": 0` and no changes.
   section body, raw markdown) is present when the body changed; it is untrusted text and the
   page renders it with `textContent` only. `confidence` appears on fuzzy (`similar`) matches.
 - `approved_revision` is null when the spec has never been approved.
+- Each of `versions` also carries `git_branch` and `uncommitted`.
+
+## GET /api/spec/{spec}/markdown?rev=N&pins=0|1
+
+One revision's markdown as a download (`agtrack spec export`). `rev` defaults to the head;
+`pins=0` drops the `<!-- agtrack:id … -->` lines (default `1`; a stored spec's pins are
+generated from the store). Bad parameters are `400 invalid_argument`, an unknown revision
+`404 not_found`. Authentication as every API call (token header or the session cookie; the
+`?t=` query alone is refused).
+
+```
+200 OK
+Content-Type: text/markdown; charset=utf-8
+Content-Disposition: attachment; filename="auth-r6.md"
+Cache-Control: no-store
+X-Content-Type-Options: nosniff
+```
+
+The file name is built from the slug (`[a-z0-9-]`, filtered again) and the revision number
+only, never from the title. The page fetches it with the token header and saves it through a
+blob URL.
 
 ## POST /api/spec/{spec}/note
 
