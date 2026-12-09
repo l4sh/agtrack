@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -491,5 +492,28 @@ func TestExportNoPinsKeepsFencedExample(t *testing.T) {
 	e.ok("spec", "add", p)
 	if out := e.ok("spec", "export", "doc", "--no-pins"); !strings.Contains(out, "<!-- agtrack:id tokens -->") {
 		t.Errorf("fenced example stripped:\n%s", out)
+	}
+}
+
+// Review: relinking a range's last section into its first leaves a section
+// comment, not a range of one section.
+func TestRelinkCollapsesDegenerateRange(t *testing.T) {
+	e := newSpecEnv(t)
+	e.ok("spec", "add", e.file)
+	note := strings.TrimSpace(e.ok("-q", "spec", "note", "auth#tokens..tokens__rotation", "range"))
+	e.commit()
+	src := e.read()
+	m := regexp.MustCompile(`<!-- agtrack:id ([a-z0-9-]+) -->\n### Rotation`).FindStringSubmatch(src)
+	if m == nil {
+		t.Fatalf("rotation not pinned:\n%s", src)
+	}
+	start := strings.Index(src, "<!-- agtrack:id "+m[1])
+	end := strings.Index(src[start:], "### Revocation")
+	e.edit(src[start:start+end], "")
+	e.ok("spec", "sync", "auth")
+	e.ok("spec", "relink", "auth#"+m[1], "--into", "tokens", "--kind", "merged")
+	n := obj(e.json("note", "show", note))
+	if n["scope"] != "section" || n["span_anchor_id"] != nil {
+		t.Errorf("degenerate range kept: scope %v span %v", n["scope"], n["span_anchor_id"])
 	}
 }

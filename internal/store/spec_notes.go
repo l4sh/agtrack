@@ -1067,6 +1067,20 @@ func (s *Store) SpecRelink(fromRef, context string, into []string, kind, repoRoo
 			s.exec("INSERT OR IGNORE INTO spec_anchor_links (from_anchor, to_anchor, kind, version_id, actor, created_at) VALUES (?,?,?,?,?,?)",
 				from.Int("id"), to.Int("id"), kind, sp.Get("head_version_id"), nullable(s.Actor), now)
 		}
+		// A range whose ends now coincide becomes a section comment; one whose
+		// ends crossed is turned round, so it still covers the same span.
+		for _, n := range s.q(`SELECT id, target_id, span_anchor_id FROM notes WHERE scope = 'range' AND span_anchor_id IS NOT NULL
+			AND (target_id IN (SELECT id FROM spec_anchors WHERE spec_id = ?))`, sp.Int("id")) {
+			first, last := n.Int("target_id"), n.Int("span_anchor_id")
+			if first == last {
+				s.exec("UPDATE notes SET scope = 'section', span_anchor_id = NULL WHERE id = ?", n.Int("id"))
+				continue
+			}
+			a, b := s.anchorHeadSection(sp, first), s.anchorHeadSection(sp, last)
+			if a != nil && b != nil && b.Int("ordinal") < a.Int("ordinal") {
+				s.exec("UPDATE notes SET target_id = ?, span_anchor_id = ? WHERE id = ?", last, first, n.Int("id"))
+			}
+		}
 		if kind == "split" {
 			s.exec("DELETE FROM spec_task_links WHERE anchor_id = ?", from.Int("id"))
 			s.exec("UPDATE notes SET quote_ok = 0 WHERE target_type = 'spec_anchor' AND target_id = ? AND quote IS NOT NULL", from.Int("id"))
