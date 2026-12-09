@@ -135,6 +135,11 @@ func Run(argv []string, st Streams) (code int) {
 	}
 	c.S.Session = c.Session
 	c.S.Context = c.Context
+	if by := strings.TrimSpace(strOr(res.Values["said_by"])); by != "" {
+		c.S.SaidBy, c.S.SaidQuote = by, strings.TrimSpace(strOr(res.Values["quote"]))
+	} else if _, declared := res.Values["said_by"]; declared && res.Given["quote"] {
+		return reportError(st, format, errs.Usage("--quote goes with --said-by NAME (who said it)"), p, argv, c.DBPath)
+	}
 	c.S.CwdRepo = cwdRepoProbe
 	if c.idemKey != "" {
 		c.idemSHA = requestSHA(res.Path, res.Values, c.Actor, c.Context)

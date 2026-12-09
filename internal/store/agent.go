@@ -155,6 +155,7 @@ func (s *Store) claimTask(taskID int64, ttl time.Duration, steal, doable bool) (
 			detail += " (from " + res.Stolen + ")"
 		}
 		s.event("task", taskID, "claim", detail, taskID, t.Int("project_id"), "")
+		s.ackOwnHandoffs(taskID)
 		res.Task = s.getTaskID(taskID, "", true)
 	})
 	return res, nil

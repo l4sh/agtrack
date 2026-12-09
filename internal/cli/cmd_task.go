@@ -220,9 +220,23 @@ func noteLinesKind(notes []*row.Row) []string {
 		if !n.IsNull("resolved_at") && n.Has("resolved_at") {
 			prefix += "(resolved) "
 		}
-		out = append(out, n.Str("created")+" "+prefix+n.Str("body"))
+		out = append(out, n.Str("created")+" "+prefix+noteBody(n))
 	}
 	return out
+}
+
+// noteBody is a note's text; a relayed statement names who said it and who
+// wrote it down: `luis (relayed by bot): "ship it" — approved in chat`.
+func noteBody(n *row.Row) string {
+	who := n.Str("said_by")
+	if who == "" {
+		return n.Str("body")
+	}
+	head := who + " (relayed by " + n.Str("actor") + ")"
+	if q := n.Str("said_quote"); q != "" {
+		return head + ": \"" + q + "\" — " + n.Str("body")
+	}
+	return head + ": " + n.Str("body")
 }
 
 func claimLine(task *row.Row) string {

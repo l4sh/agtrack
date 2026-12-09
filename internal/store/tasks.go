@@ -192,6 +192,10 @@ func (s *Store) setTaskStatus(taskID int64, status, at string) (*row.Row, bool) 
 			s.exec("UPDATE tasks SET claimed_by = NULL, claimed_at = NULL, claim_expires_at = NULL, claim_session = NULL, claim_last_seen = NULL WHERE id = ?", taskID)
 			// Finishing re-stamps what the task agreed to in its spec links (design §5.7).
 			s.restampTaskLinks(taskID)
+			s.resolveAgentHandoffs(taskID, task.Int("project_id"))
+		}
+		if status == "in-progress" {
+			s.ackOwnHandoffs(taskID)
 		}
 		s.event("task", taskID, "status", task.Str("status")+" -> "+status, taskID, task.Int("project_id"), stampAt)
 	})

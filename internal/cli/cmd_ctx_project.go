@@ -151,7 +151,7 @@ func kvLine(r *row.Row) string {
 func noteLines(notes []*row.Row) []string {
 	var out []string
 	for _, n := range notes {
-		out = append(out, n.Str("created")+" "+n.Str("body"))
+		out = append(out, n.Str("created")+" "+noteBody(n))
 	}
 	return out
 }

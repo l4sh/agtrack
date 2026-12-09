@@ -17,6 +17,13 @@ func status(st string, h func(*Ctx, string) error) Handler {
 	return func(c *Ctx) error { return h(c, st) }
 }
 
+// saidByFlag and saidQuoteFlag record that a human said something in chat
+// and the agent wrote it down (section 10 of the December 2026 spec).
+var (
+	saidByFlag    = argp.Flag{Long: "--said-by", Metavar: "NAME", Help: "relay what a human said in chat: who said it"}
+	saidQuoteFlag = argp.Flag{Long: "--quote", Metavar: "TEXT", Help: "with --said-by: their exact words"}
+)
+
 // Globals are accepted at every level (go spec §3.3).
 var Globals = []argp.Flag{
 	{Long: "--db", Metavar: "PATH", Help: "database file (default $AGTRACK_DB, else $XDG_DATA_HOME/agtrack/agtrack.db, else ~/.local/share/agtrack/agtrack.db)"},
@@ -48,6 +55,7 @@ func noteVerbs(noun, refHelp string, taggable bool) []*argp.Command {
 			Flags: []argp.Flag{
 				{Long: "--at", Metavar: "WHEN", Help: "backfill: when it was written"},
 				{Long: "--kind", Choices: []string{"note", "decision", "handoff", "blocker", "question"}, Help: "note (default), decision, handoff, blocker or question"},
+				saidByFlag, saidQuoteFlag,
 			}},
 		{Name: "notes", Help: "notes on a " + noun, Run: withNoun(noun, noteLs),
 			Args: []argp.Arg{{Name: "ref", Help: refHelp}},
@@ -313,7 +321,7 @@ func Tree() *argp.Command {
 		Subs: []*argp.Command{
 			{Name: "add", Help: "append a free form entry", Run: Handler(logAdd), Args: []argp.Arg{{Name: "body", NArgs: "+"}},
 				Flags: []argp.Flag{{Long: "--task", Short: "-t", Kind: argp.Append, Metavar: "ID", Help: "the task; repeat it (or give 12,13) to log the same entry on several tasks"}, {Long: "--project", Short: "-p", Metavar: "REF"},
-					{Long: "--at", Metavar: "WHEN", Help: "backfill: when it happened (2026-08-14T09:30, 3d)"}}},
+					{Long: "--at", Metavar: "WHEN", Help: "backfill: when it happened (2026-08-14T09:30, 3d)"}, saidByFlag, saidQuoteFlag}},
 			{Name: "ls", Help: "read the worklog", Run: Handler(logLs), Flags: logFilters()},
 			{Name: "list", Help: "read the worklog", Run: Handler(logLs), Flags: logFilters(), Hidden: true},
 		}}
@@ -324,7 +332,8 @@ func Tree() *argp.Command {
 				Flags: []argp.Flag{{Long: "--note", Help: "why it is resolved"}}},
 			{Name: "reopen", Help: "reopen a resolved note", Run: Handler(noteReopen), Args: []argp.Arg{{Name: "id"}}},
 			{Name: "rm", Aliases: []string{"delete"}, Help: "delete a note", Run: Handler(noteRm), Args: []argp.Arg{{Name: "id"}}},
-			{Name: "reply", Help: "reply to a note thread", Run: Handler(noteReply), Args: []argp.Arg{{Name: "id"}, {Name: "body", NArgs: "+"}}},
+			{Name: "reply", Help: "reply to a note thread", Run: Handler(noteReply), Args: []argp.Arg{{Name: "id"}, {Name: "body", NArgs: "+"}},
+				Flags: []argp.Flag{saidByFlag, saidQuoteFlag}},
 			{Name: "show", Help: "a note with its thread", Run: Handler(noteShow), Args: []argp.Arg{{Name: "id"}}},
 			{Name: "ack", Help: "acknowledge handoffs, blockers or questions (not the same as resolving them)", Run: Handler(noteAck),
 				Args:  []argp.Arg{{Name: "id", NArgs: "+"}},

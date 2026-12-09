@@ -170,8 +170,8 @@ func (s *Store) insertNote(targetType string, targetID int64, body, at, kind str
 	if kind == "" {
 		kind = "note"
 	}
-	return s.insert("INSERT INTO notes (target_type, target_id, body, actor, created_at, kind, parent_id, uid) VALUES (?,?,?,?,?,?,?,?)",
-		targetType, targetID, body, nullable(s.Actor), at, kind, nullableID(parentID), NewUID())
+	return s.insert("INSERT INTO notes (target_type, target_id, body, actor, created_at, kind, parent_id, uid, said_by, said_quote) VALUES (?,?,?,?,?,?,?,?,?,?)",
+		targetType, targetID, body, nullable(s.Actor), at, kind, nullableID(parentID), NewUID(), nullable(s.SaidBy), nullable(s.SaidQuote))
 }
 
 // NewNote are the inputs of AddNote.
@@ -207,8 +207,93 @@ func (s *Store) addNote(in NewNote) *row.Row {
 				nullable(in.Quote), nullable(in.Prefix), nullable(in.Suffix), boolQuote(in.Quote), nullableID(in.VersionID), id)
 		}
 		s.event(in.TargetType, in.TargetID, noteAction(in.TargetType, in.Kind), firstLine(body), in.TaskID, in.ProjectID, in.At)
+		if in.Kind == "handoff" && in.TargetType == "task" && in.ParentID == 0 {
+			s.supersedeHandoffs(in.TargetID, id)
+		}
 	})
+	s.writtenNotes = append(s.writtenNotes, id)
 	return s.noteRow(s.one("SELECT * FROM notes WHERE id = ?", id))
+}
+
+// supersedeHandoffs resolves this actor's earlier unresolved handoffs on a
+// task when it writes a new one: the newest handoff is the one to read.
+// Other actors' handoffs are untouched.
+func (s *Store) supersedeHandoffs(taskID, newID int64) {
+	if s.Actor == "" {
+		return
+	}
+	now := refs.NowISO()
+	for _, n := range s.q(`SELECT id, body, target_id FROM notes WHERE target_type = 'task' AND target_id = ? AND kind = 'handoff'
+		AND actor = ? AND resolved_at IS NULL AND parent_id IS NULL AND id <> ? ORDER BY id`, taskID, s.Actor, newID) {
+		s.exec("UPDATE notes SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE id = ?",
+			now, s.Actor, fmt.Sprintf("superseded by note %d", newID), n.Int("id"))
+		projectID := int64(0)
+		if t := s.one("SELECT project_id FROM tasks WHERE id = ?", taskID); t != nil {
+			projectID = t.Int("project_id")
+		}
+		s.event("note", n.Int("id"), "note-resolved", fmt.Sprintf("superseded by note %d", newID), taskID, projectID, "")
+	}
+}
+
+// ackOwnHandoffs acknowledges the actor's own unacknowledged handoffs on a
+// task when it picks the task up again (claim or start) in a later session.
+// A session that wrote a handoff on the task itself is handing off, not
+// picking up, so nothing is acked; nor without a session to tell them apart.
+func (s *Store) ackOwnHandoffs(taskID int64) {
+	if s.Actor == "" || s.Session == "" {
+		return
+	}
+	if s.count("SELECT COUNT(*) FROM events WHERE task_id = ? AND action = 'note-handoff' AND actor = ? AND session = ?",
+		taskID, s.Actor, s.Session) > 0 {
+		return
+	}
+	now := refs.NowISO()
+	for _, n := range s.q(`SELECT n.id, t.project_id FROM notes n JOIN tasks t ON t.id = n.target_id
+		WHERE n.target_type = 'task' AND n.target_id = ? AND n.kind = 'handoff' AND n.actor = ?
+		AND n.acknowledged_at IS NULL AND n.resolved_at IS NULL ORDER BY n.id`, taskID, s.Actor) {
+		s.exec("UPDATE notes SET acknowledged_at = ?, acknowledged_by = ? WHERE id = ?", now, s.Actor, n.Int("id"))
+		s.event("note", n.Int("id"), "note-acked", "picked up by the author", taskID, n.Int("project_id"), "")
+	}
+}
+
+// resolveAgentHandoffs resolves a closed task's open handoffs written by
+// agents ("task closed"). A human's handoff, unattributed notes, and
+// blockers and questions from anyone stay open and are named in a notice.
+// Handoffs written in this same invocation (task note --close) are kept.
+func (s *Store) resolveAgentHandoffs(taskID, projectID int64) {
+	now := refs.NowISO()
+	fresh := map[int64]bool{}
+	for _, id := range s.writtenNotes {
+		fresh[id] = true
+	}
+	var left []string
+	for _, n := range s.q(`SELECT id, kind, actor FROM notes WHERE target_type = 'task' AND target_id = ?
+		AND kind IN ('handoff','blocker','question') AND resolved_at IS NULL AND parent_id IS NULL ORDER BY id`, taskID) {
+		id, actor := n.Int("id"), n.Str("actor")
+		if n.Str("kind") == "handoff" && actor != "" && !fresh[id] && !s.isHumanActor(actor) {
+			s.exec("UPDATE notes SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE id = ?", now, nullable(s.Actor), "task closed", id)
+			s.event("note", id, "note-resolved", "task closed", taskID, projectID, "")
+			continue
+		}
+		if !fresh[id] {
+			by := actor
+			if by == "" {
+				by = "unattributed"
+			}
+			left = append(left, fmt.Sprintf("%d (%s by %s)", id, n.Str("kind"), by))
+		}
+	}
+	if len(left) > 0 {
+		s.notice(fmt.Sprintf("note: #%d still has open notes: %s", taskID, strings.Join(left, ", ")))
+	}
+}
+
+// isHumanActor: registered as a human, or a rules approver (default "human").
+func (s *Store) isHumanActor(actor string) bool {
+	if r := s.one("SELECT kind FROM actors WHERE slug = ?", actor); r != nil && r.Str("kind") == "human" {
+		return true
+	}
+	return s.IsApprover(actor)
 }
 
 // noteAction is the event action for a new note: plain notes keep the v2
@@ -245,7 +330,7 @@ func (s *Store) noteRow(r *row.Row) *row.Row {
 	if k := r.Str("kind"); k != "" && k != "note" {
 		out.Set("kind", k)
 	}
-	for _, k := range []string{"parent_id", "resolved_at", "resolved_by", "resolution", "acknowledged_at", "acknowledged_by", "quote", "quote_ok"} {
+	for _, k := range []string{"parent_id", "resolved_at", "resolved_by", "resolution", "acknowledged_at", "acknowledged_by", "quote", "quote_ok", "said_by", "said_quote"} {
 		if r.Has(k) && !r.IsNull(k) {
 			out.Set(k, r.Get(k))
 		}
