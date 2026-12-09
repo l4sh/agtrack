@@ -2032,7 +2032,8 @@ func (c *Ctx) canReuseFor(rec *serveRecord, sp *row.Row, root string) (reuse boo
 	if rec.Root == root {
 		return true, "", nil
 	}
-	if root == "" {
+	// A stored spec has no file to pin into: any viewer serves it.
+	if root == "" || sp.Str("storage") == "stored" || sp.Str("source_path") == "" {
 		return true, "", nil
 	}
 	fileRoot, err := c.S.SpecFileRoot(sp, root)

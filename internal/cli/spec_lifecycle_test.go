@@ -7,6 +7,10 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/l4sh/agtrack/internal/store"
+
+	"github.com/l4sh/agtrack/internal/db"
 )
 
 // runIn runs agtrack with stdin.
@@ -515,5 +519,25 @@ func TestRelinkCollapsesDegenerateRange(t *testing.T) {
 	n := obj(e.json("note", "show", note))
 	if n["scope"] != "section" || n["span_anchor_id"] != nil {
 		t.Errorf("degenerate range kept: scope %v span %v", n["scope"], n["span_anchor_id"])
+	}
+}
+
+// Review: a stored spec reuses a browse server running in any checkout.
+func TestStoredSpecReusesAnyViewer(t *testing.T) {
+	e := newSpecEnv(t)
+	e.ok("spec", "add", "--stored", "draft", "-p", "orbiter", "--title", "Draft")
+	d, err := db.Open(e.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	c := &Ctx{S: store.New(d, "bot")}
+	sp, err := c.S.ResolveSpec("draft", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reuse, why, err := c.canReuseFor(&serveRecord{Root: "/elsewhere"}, sp, e.repo)
+	if err != nil || !reuse {
+		t.Errorf("stored spec not reused: %v %q %v", reuse, why, err)
 	}
 }
