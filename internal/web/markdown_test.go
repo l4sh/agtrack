@@ -42,9 +42,9 @@ func TestMarkdownExportRequiresToken(t *testing.T) {
 		{"no token", u, "", nil, "", 403},
 		{"wrong token", u, "nope", nil, "", 403},
 		{"query token only", u + "?t=tok", "", nil, "", 403},
-		{"wrong cookie", u, "", &http.Cookie{Name: sessionCookie, Value: "nope"}, "", 403},
+
 		{"header token", u, "tok", nil, "", 200},
-		{"session cookie", u, "", &http.Cookie{Name: sessionCookie, Value: "tok"}, "", 200},
+		{"a cookie is not a token", u, "", &http.Cookie{Name: "agtrack_session", Value: "tok"}, "", 403},
 		{"other spec", base + "/api/spec/other/markdown", "tok", nil, "", 404},
 		{"post is not an export", u, "tok", nil, "", 0},
 	}

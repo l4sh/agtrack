@@ -30,20 +30,26 @@ if (window.mermaid) {
 /** @typedef {{token: string, specRef: string}} Session */
 
 // ---------------------------------------------------------------------------
-// Boot: resolve the spec ref and token from the URL, then strip the token.
+// Boot: resolve the spec ref and token from the URL. The token stays there,
+// so a reload, a bookmark or the browser's history open the page again;
+// there is no cookie.
 // ---------------------------------------------------------------------------
 
 function bootSession() {
   const path = decodeURIComponent(location.pathname);
   const m = /^\/s\/(.+)$/.exec(path);
   const specRef = m ? m[1] : "";
-  const params = new URLSearchParams(location.search);
-  const token = params.get("t") || "";
-  params.delete("t");
-  const qs = params.toString();
-  const cleanUrl = location.pathname + (qs ? "?" + qs : "") + location.hash;
-  history.replaceState(null, "", cleanUrl);
+  const token = new URLSearchParams(location.search).get("t") || "";
   return { token, specRef };
+}
+
+// withToken adds this page's token to a same-origin path ("/#/p/x"), so a
+// link to the other page opens with it.
+function withToken(path) {
+  if (!session.token) return path;
+  const i = path.indexOf("#");
+  const [p, hash] = i < 0 ? [path, ""] : [path.slice(0, i), path.slice(i)];
+  return p + (p.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(session.token) + hash;
 }
 
 /** @type {Session} */
@@ -77,8 +83,6 @@ async function busy(form, fn) {
  * @param {{method?: string, body?: unknown}} [opts]
  */
 async function api(path, opts = {}) {
-  // After a reload the token is gone from the URL; the session cookie the
-  // server set on first load authenticates instead.
   const headers = session.token ? { "X-Agtrack-Token": session.token } : {};
   let body;
   if (opts.body !== undefined) {
@@ -537,7 +541,7 @@ function renderHeader(doc) {
   const back = $("back-link");
   if (back) {
     back.hidden = !doc.serve;
-    if (doc.serve) back.href = "/#/p/" + doc.serve.project.split("/").map(encodeURIComponent).join("/");
+    if (doc.serve) back.href = withToken("/#/p/" + doc.serve.project.split("/").map(encodeURIComponent).join("/"));
   }
   document.title = title + " — agtrack review";
   el.specRef.textContent = spec.ref;
@@ -606,7 +610,7 @@ function renderRetiredBanner(doc) {
     const succ = spec.superseded_by;
     const ref = succ.includes("/") || !session.specRef.includes("/") ? succ : session.specRef.slice(0, session.specRef.lastIndexOf("/") + 1) + succ;
     b.appendChild(document.createTextNode(" This spec was replaced by "));
-    b.appendChild(h("a", { href: "/s/" + encodeURIComponent(ref) }, succ));
+    b.appendChild(h("a", { href: withToken("/s/" + encodeURIComponent(ref)) }, succ));
     b.appendChild(document.createTextNode(". It is kept for reference; comments and approvals are closed."));
   } else {
     b.appendChild(document.createTextNode(" This spec is kept for reference; comments and approvals are closed."));

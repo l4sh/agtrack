@@ -331,23 +331,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.stopOnce.Do(func() { close(s.stop) })
 	case path == "/api/events":
-		if !s.authQuery(r) && !s.authHeader(r) && !s.authCookie(r) {
+		if !s.authQuery(r) && !s.authHeader(r) {
 			writeErr(w, http.StatusForbidden, "forbidden", "missing or wrong token")
 			return
 		}
 		s.events(w, r)
 	case strings.HasPrefix(path, "/api/spec/"):
-		// Header or the SameSite=Strict cookie. Cross-site requests carry
-		// neither, and POSTs must also be application/json (no simple form CSRF).
-		if !s.authHeader(r) && !s.authCookie(r) {
+		// The token in a header only. Cross-site requests cannot set it,
+		// and POSTs must also be application/json (no simple form CSRF).
+		if !s.authHeader(r) {
 			writeErr(w, http.StatusForbidden, "forbidden", "missing or wrong token")
 			return
 		}
 		s.api(w, r, strings.TrimPrefix(path, "/api/spec/"))
 	case strings.HasPrefix(path, "/api/browse/") && s.o.Mode == ModeBrowse:
-		// Same posture as the spec API: header or SameSite=Strict cookie,
-		// and POSTs must be application/json.
-		if !s.authHeader(r) && !s.authCookie(r) {
+		// Same posture as the spec API: the token in a header, and POSTs
+		// must be application/json.
+		if !s.authHeader(r) {
 			writeErr(w, http.StatusForbidden, "forbidden", "missing or wrong token")
 			return
 		}
@@ -357,16 +357,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// servePage serves an HTML page: the token in ?t= (first load) or the
-// session cookie, GET only.
+// servePage serves an HTML page, GET only. The token stays in the address
+// (?t=) for as long as the page is open: a reload, a bookmark or the
+// browser's history keep working, and nothing is stored in a cookie, which
+// browsers would also send to every other service on 127.0.0.1.
 func (s *Server) servePage(w http.ResponseWriter, r *http.Request, name string) {
-	if s.authQuery(r) {
-		// The page strips ?t= from the address bar; a strict, HttpOnly
-		// session cookie lets a reload (or a second tab) keep working.
-		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: s.token, Path: "/",
-			HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	} else if !s.authCookie(r) {
-		writeErr(w, http.StatusForbidden, "forbidden", "missing or wrong token")
+	if !s.authQuery(r) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, needLinkPage)
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -376,6 +375,20 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, name string) 
 	s.serveAsset(w, r, name)
 }
 
+// needLinkPage answers a page request without the token, such as the bare
+// address typed by hand.
+const needLinkPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>agtrack: open the full link</title></head>
+<body>
+<h1>This agtrack viewer needs its full link</h1>
+<p>The address carries a token (<code>?t=…</code>) that this one is missing.</p>
+<ul>
+<li>Pick the full address from your browser history or bookmarks: start typing this address and the browser offers it.</li>
+<li>Or run <code>agtrack serve</code> again: it prints the link of the running viewer.</li>
+</ul>
+</body></html>
+`
+
 func (s *Server) tokenOK(got string) bool {
 	return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1
 }
@@ -383,14 +396,6 @@ func (s *Server) tokenOK(got string) bool {
 func (s *Server) authQuery(r *http.Request) bool { return s.tokenOK(r.URL.Query().Get("t")) }
 
 func (s *Server) authHeader(r *http.Request) bool { return s.tokenOK(r.Header.Get("X-Agtrack-Token")) }
-
-// sessionCookie carries the capability token after the first tokened load.
-const sessionCookie = "agtrack_session"
-
-func (s *Server) authCookie(r *http.Request) bool {
-	c, err := r.Cookie(sessionCookie)
-	return err == nil && s.tokenOK(c.Value)
-}
 
 func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name string) {
 	if name == "" || strings.Contains(name, "..") || strings.HasPrefix(name, "dev/") {

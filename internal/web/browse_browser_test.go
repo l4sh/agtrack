@@ -47,12 +47,17 @@ func TestBrowseKeyboardBrowser(t *testing.T) {
 	run("task", "add", "-p", "shop", `Rate <img src=x onerror="window.__xss=1"> limiter`)
 	run("task", "add", "-p", "api", "Paginate the order list")
 	run("task", "note", "1", "--kind", "handoff", "pick up the rotation step")
+	guide := filepath.Join(t.TempDir(), "guide.md")
+	if err := os.WriteFile(guide, []byte("# Guide\n\n## Setup\n\nInstall it.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("spec", "add", "guide", "-p", "shop", "--stored", "--from", guide)
 
 	// `agtrack serve` in-process; its first line is the URL.
 	pr, pw := io.Pipe()
 	done := make(chan int, 1)
 	go func() {
-		done <- cli.Run([]string{"--db", db, "--actor", "agent1", "serve", "--as", "human", "--idle", "5m"}, cli.Streams{Out: pw, Err: io.Discard})
+		done <- cli.Run([]string{"--db", db, "--actor", "agent1", "serve", "--as", "human", "--idle", "5m", "--port", "0"}, cli.Streams{Out: pw, Err: io.Discard})
 		pw.Close()
 	}()
 	urlc := make(chan string, 1)

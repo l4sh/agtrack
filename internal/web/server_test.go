@@ -371,7 +371,7 @@ func TestShutdownEndpoint(t *testing.T) {
 	// The cookie alone is not enough either.
 	req, _ := http.NewRequest("POST", sd, strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/json")
-	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "tok"})
+	req.AddCookie(&http.Cookie{Name: "agtrack_session", Value: "tok"})
 	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 403 {
 		t.Errorf("cookie-only shutdown: %v %v", resp, err)
 	} else {
@@ -452,40 +452,36 @@ func TestDiffDefaults(t *testing.T) {
 	}
 }
 
-func TestSessionCookieSurvivesReload(t *testing.T) {
+// The token stays in the address: every load of the tokened link works (a
+// reload is the same request), no cookie is set, and a cookie, which
+// browsers also send to other services on 127.0.0.1, opens nothing.
+func TestTokenStaysInAddress(t *testing.T) {
 	base, _, cancel, _ := start(t, time.Hour)
 	defer cancel()
-	resp, err := http.Get(base + "/s/auth?t=tok")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	var cookie *http.Cookie
-	for _, c := range resp.Cookies() {
-		if c.Name == "agtrack_session" {
-			cookie = c
+	for i := 0; i < 2; i++ {
+		resp, err := http.Get(base + "/s/auth?t=tok")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("session cookie missing or weak: %+v", cookie)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || resp.Header.Get("Set-Cookie") != "" {
+			t.Fatalf("load %d: %d, Set-Cookie %q", i, resp.StatusCode, resp.Header.Get("Set-Cookie"))
+		}
 	}
 	for _, u := range []string{base + "/s/auth", base + "/api/spec/orbiter:api%2Fauth"} {
 		req, _ := http.NewRequest("GET", u, nil)
-		req.AddCookie(cookie)
+		req.AddCookie(&http.Cookie{Name: "agtrack_session", Value: "tok"})
 		r, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
+		body, _ := io.ReadAll(r.Body)
 		r.Body.Close()
-		if r.StatusCode != 200 {
-			t.Fatalf("%s with cookie: %d", u, r.StatusCode)
+		if r.StatusCode != 403 {
+			t.Fatalf("%s with a cookie: %d", u, r.StatusCode)
 		}
-	}
-	req, _ := http.NewRequest("GET", base+"/s/auth", nil)
-	req.AddCookie(&http.Cookie{Name: "agtrack_session", Value: "wrong"})
-	r, _ := http.DefaultClient.Do(req)
-	r.Body.Close()
-	if r.StatusCode != 403 {
-		t.Fatalf("wrong cookie accepted: %d", r.StatusCode)
+		if strings.HasPrefix(u, base+"/s/") && (!strings.Contains(string(body), "needs its full link") || !strings.HasPrefix(r.Header.Get("Content-Type"), "text/html")) {
+			t.Errorf("bare page: %q %s", r.Header.Get("Content-Type"), body)
+		}
 	}
 }

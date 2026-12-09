@@ -331,7 +331,7 @@ func TestServeWriteAPI(t *testing.T) {
 }
 
 // T6: the browse-mode gates: Host on the page and the API, no ?t= on the
-// API, and the session cookie from the first /?t= load working on its own.
+// API, and no cookie in either direction.
 func TestServeBrowseGates(t *testing.T) {
 	e := newEnv(t)
 	seedBrowse(e)
@@ -359,24 +359,19 @@ func TestServeBrowseGates(t *testing.T) {
 		t.Errorf("?t= on /api/browse/: %d", r.code)
 	}
 
-	// The first load sets the cookie; afterwards it alone opens the page and the API.
+	// The token stays in the address: no cookie is set, a cookie is never
+	// accepted, and the bare address explains how to get the link.
 	resp, err := http.Get(base + "/?t=tok")
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	var cookie *http.Cookie
-	for _, c := range resp.Cookies() {
-		if c.Name == "agtrack_session" {
-			cookie = c
-		}
-	}
-	if resp.StatusCode != 200 || cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("first load: %d cookie %+v", resp.StatusCode, cookie)
+	if resp.StatusCode != 200 || len(resp.Cookies()) != 0 || resp.Header.Get("Set-Cookie") != "" {
+		t.Fatalf("first load: %d, cookies %v", resp.StatusCode, resp.Cookies())
 	}
 	withCookie := func(method, url, ctype, body string) int {
 		req, _ := http.NewRequest(method, url, strings.NewReader(body))
-		req.AddCookie(cookie)
+		req.AddCookie(&http.Cookie{Name: "agtrack_session", Value: "tok"})
 		if ctype != "" {
 			req.Header.Set("Content-Type", ctype)
 		}
@@ -387,17 +382,20 @@ func TestServeBrowseGates(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	if c := withCookie("GET", base+"/", "", ""); c != 200 {
-		t.Errorf("page with the cookie alone: %d", c)
+	if c := withCookie("GET", base+"/api/browse/contexts", "", ""); c != 403 {
+		t.Errorf("API read with a cookie: %d", c)
 	}
-	if c := withCookie("GET", base+"/api/browse/contexts", "", ""); c != 200 {
-		t.Errorf("API read with the cookie alone: %d", c)
+	if c := withCookie("POST", base+"/api/browse/tasks/1/notes", "application/json", `{"body":"by cookie"}`); c != 403 {
+		t.Errorf("API write with a cookie: %d", c)
 	}
-	if c := withCookie("POST", base+"/api/browse/tasks/1/notes", "application/json", `{"body":"by cookie"}`); c != 200 {
-		t.Errorf("API write with the cookie alone: %d", c)
+	for _, u := range []string{base + "/", base + "/?t=nope", base + "/s/w%2Forbiter%2Fauth"} {
+		r := call(t, "GET", u, "", "", "")
+		if r.code != 403 || !strings.Contains(r.body, "needs its full link") || !strings.Contains(r.body, "agtrack serve") {
+			t.Errorf("%s: %d %s", u, r.code, r.body)
+		}
 	}
-	if c := withCookie("POST", base+"/api/browse/tasks/1/notes", "text/plain", `{"body":"x"}`); c != 415 {
-		t.Errorf("cookie write without JSON: %d", c)
+	if c := withCookie("GET", base+"/", "", ""); c != 403 {
+		t.Errorf("page with a cookie alone: %d", c)
 	}
 }
 

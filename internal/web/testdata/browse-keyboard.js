@@ -112,6 +112,24 @@ async function run(browser, width, scheme) {
   await undo.click();
   await page.waitForFunction(() => Array.from(document.querySelectorAll(".b-note:not(.is-resolved)")).some((n) => n.textContent.includes("pick up the rotation step")));
 
+  // The token stays in the address and rides on links to the spec viewer:
+  // reloads work, and no cookie is ever set.
+  check(new URL(page.url()).searchParams.get("t") !== null, `${tag} the token stays in the address`);
+  await page.goto(url + "#/p/acme/shop?tab=specs");
+  const specLink = page.locator('a[href^="/s/"]').first();
+  await specLink.waitFor();
+  check((await specLink.getAttribute("href")).includes("?t="), `${tag} a spec link carries the token`);
+  await specLink.click();
+  await page.waitForFunction(() => document.getElementById("spec-title").textContent !== "Loading…");
+  check(new URL(page.url()).searchParams.get("t") !== null, `${tag} the spec viewer keeps the token`);
+  await page.reload();
+  await page.waitForFunction(() => document.getElementById("spec-title").textContent !== "Loading…");
+  check(true, `${tag} a reload of the spec viewer works`);
+  check((await page.locator("#back-link").getAttribute("href")).includes("?t="), `${tag} the back link carries the token`);
+  check((await ctx.cookies()).length === 0, `${tag} no cookie is set`);
+  await page.goto(url);
+  await page.waitForFunction(() => !document.getElementById("app").hasAttribute("aria-busy"));
+
   // Help and the switch.
   await page.locator("body").focus();
   await page.keyboard.press("?");

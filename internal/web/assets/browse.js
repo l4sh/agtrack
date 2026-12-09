@@ -24,16 +24,21 @@ const STATUS_LABEL = { todo: "todo", "in-progress": "in progress", done: "done",
 const STATUS_MARK = { todo: "[ ]", "in-progress": "[~]", done: "[x]", cancelled: "[-]" };
 
 // ---------------------------------------------------------------------------
-// Boot: take the token from the URL, then strip it.
+// Boot: take the token from the URL. It stays there, so a reload, a
+// bookmark or the browser's history open the app again; there is no cookie.
 // ---------------------------------------------------------------------------
 
 function bootSession() {
-  const params = new URLSearchParams(location.search);
-  const token = params.get("t") || "";
-  params.delete("t");
-  const qs = params.toString();
-  history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
-  return { token };
+  return { token: new URLSearchParams(location.search).get("t") || "" };
+}
+
+// withToken adds this page's token to a same-origin path ("/s/x#sec"), so a
+// link to the other page opens with it.
+function withToken(path) {
+  if (!session.token) return path;
+  const i = path.indexOf("#");
+  const [p, hash] = i < 0 ? [path, ""] : [path.slice(0, i), path.slice(i)];
+  return p + (p.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(session.token) + hash;
 }
 
 const session = bootSession();
@@ -52,8 +57,6 @@ class ApiError extends Error {
 }
 
 async function api(path, opts = {}) {
-  // After a reload the token is gone from the URL; the session cookie set on the
-  // first load authenticates instead.
   const headers = session.token ? { "X-Agtrack-Token": session.token } : {};
   // A read made by a live refresh (or the liveness probe) is not the human's
   // activity: the server leaves its idle clock alone for it.
@@ -319,7 +322,7 @@ const projPath = (path) => String(path).split("/").map(enc).join("/");
 const hrefCtx = (name) => "#/c/" + enc(name);
 const hrefProject = (path, tab) => "#/p/" + projPath(path) + (tab ? "?tab=" + tab : "");
 const hrefTask = (id) => "#/t/" + enc(id);
-const hrefSpec = (qref, slug) => "/s/" + enc(qref) + (slug ? "#" + enc(slug) : "");
+const hrefSpec = (qref, slug) => withToken("/s/" + enc(qref) + (slug ? "#" + enc(slug) : ""));
 
 function taskLink(id, title) {
   return h("a", { class: "b-ref", href: hrefTask(id) }, "#" + id, title ? h("span", { class: "b-ref-title" }, " " + title) : null);
