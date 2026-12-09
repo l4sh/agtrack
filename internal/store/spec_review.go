@@ -49,6 +49,10 @@ func (s *Store) sameContent(v1, v2 int64) bool {
 	}
 	key := func(v int64) string {
 		var b strings.Builder
+		// Front matter is content too (an owner, a status, a date).
+		if fm := s.one("SELECT front_matter FROM spec_versions WHERE id = ?", v); fm != nil {
+			b.WriteString(fm.Str("front_matter") + "\n")
+		}
 		for _, r := range s.q("SELECT path_slug, context_sha FROM spec_sections WHERE version_id = ? ORDER BY ordinal", v) {
 			b.WriteString(r.Str("path_slug") + " " + r.Str("context_sha") + "\n")
 		}

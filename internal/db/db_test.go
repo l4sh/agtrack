@@ -201,6 +201,10 @@ func TestMigratesV4ToV5WithBackfill(t *testing.T) {
 		`INSERT INTO tasks (id, project_id, title, created_at, updated_at) VALUES (1, 1, 't', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO artifacts (task_id, kind, value, created_at) VALUES (1, 'branch', 'feat/x', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO task_evidence (task_id, kind, value, created_at) VALUES (1, 'commit', 'abc', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO specs (id, uid, project_id, slug, created_at, updated_at) VALUES (1, 'u1', 1, 's', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO spec_versions (id, spec_id, n, sha256, body, parser_version, imported_at) VALUES (1, 1, 1, 'x', '# s', '1', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO spec_anchors (id, spec_id, key, pinned_at_version, first_seen_version, last_seen_version, created_at) VALUES (1, 1, 'a', 1, 1, 1, '2026-01-01T00:00:00Z')`,
+		`INSERT INTO notes (id, target_type, target_id, body, created_at) VALUES (5, 'spec', 99, 'orphan', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO notes (id, target_type, target_id, body, created_at, quote) VALUES (1, 'spec_anchor', 1, 'q', '2026-01-01T00:00:00Z', 'some words')`,
 		`INSERT INTO notes (id, target_type, target_id, body, created_at) VALUES (2, 'spec_anchor', 1, 's', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO notes (id, target_type, target_id, body, created_at) VALUES (3, 'spec', 1, 'w', '2026-01-01T00:00:00Z')`,
@@ -223,6 +227,10 @@ func TestMigratesV4ToV5WithBackfill(t *testing.T) {
 	}
 	if _, err := os.Stat(path + ".v4.bak"); err != nil {
 		t.Errorf("no v4 backup: %v", err)
+	}
+	var orphans int
+	if err := d.QueryRow("SELECT COUNT(*) FROM notes WHERE id = 5").Scan(&orphans); err != nil || orphans != 0 {
+		t.Errorf("orphaned spec note kept: %d (%v)", orphans, err)
 	}
 	want := map[int]string{1: "quote", 2: "section", 3: "spec", 4: ""}
 	for id, scope := range want {

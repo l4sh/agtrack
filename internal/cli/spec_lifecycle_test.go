@@ -541,3 +541,41 @@ func TestStoredSpecReusesAnyViewer(t *testing.T) {
 		t.Errorf("stored spec not reused: %v %q %v", reuse, why, err)
 	}
 }
+
+// Review: changing the front matter makes an approval stale.
+func TestFrontMatterChangeStalesApproval(t *testing.T) {
+	e := newSpecEnv(t)
+	p := filepath.Join(e.repo, "fm.md")
+	if err := os.WriteFile(p, []byte("---\nowner: dana\n---\n# FM\n\n## A\n\ntext\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.commit()
+	e.ok("spec", "add", p)
+	e.ok("spec", "approve", "fm")
+	if err := os.WriteFile(p, []byte("---\nowner: lee\n---\n# FM\n\n## A\n\ntext\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.commit()
+	e.ok("spec", "sync", "fm")
+	if got := obj(e.json("spec", "show", "fm"))["approval_stale"]; got != true {
+		t.Errorf("approval_stale %v after a front-matter change", got)
+	}
+}
+
+// Review: a spec created after a project was deleted does not inherit the
+// deleted spec's comments or approval.
+func TestDeletedProjectSpecNotesDoNotLeak(t *testing.T) {
+	e := newSpecEnv(t)
+	e.ok("project", "add", "gone")
+	e.ok("spec", "add", "--stored", "old", "-p", "gone", "--from", e.file)
+	e.ok("spec", "note", "gone/old#overview", "an old comment")
+	e.ok("spec", "approve", "gone/old")
+	e.ok("project", "rm", "gone", "--force")
+	e.ok("spec", "add", "--stored", "fresh", "-p", "orbiter", "--from", e.file)
+	if n := len(list(e.json("spec", "notes", "fresh"))); n != 0 {
+		t.Errorf("new spec shows %d inherited notes", n)
+	}
+	if a := obj(e.json("spec", "show", "fresh"))["approved"]; a != nil {
+		t.Errorf("new spec inherited an approval: %v", a)
+	}
+}

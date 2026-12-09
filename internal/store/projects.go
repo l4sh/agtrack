@@ -496,6 +496,20 @@ func (s *Store) purgeProjectTree(projectIDs []int64) {
 		s.purgePolymorphic("task", taskIDs)
 	}
 	s.purgePolymorphic("project", projectIDs)
+	// Spec comments and approvals point at specs and anchors by id with no
+	// foreign key: remove them with their specs, or a later spec reusing an
+	// id would inherit them.
+	var specIDs, anchorIDs []int64
+	for _, r := range s.q("SELECT id FROM specs WHERE project_id IN ("+marks(len(projectIDs))+")", ids64(projectIDs)...) {
+		specIDs = append(specIDs, r.Int("id"))
+	}
+	if len(specIDs) > 0 {
+		for _, r := range s.q("SELECT id FROM spec_anchors WHERE spec_id IN ("+marks(len(specIDs))+")", ids64(specIDs)...) {
+			anchorIDs = append(anchorIDs, r.Int("id"))
+		}
+	}
+	s.purgePolymorphic("spec", specIDs)
+	s.purgePolymorphic("spec_anchor", anchorIDs)
 }
 
 // clearPinIfGone drops every pin (global and per-actor) naming a deleted project.

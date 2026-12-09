@@ -497,6 +497,10 @@ var migration5 = []string{
 	`ALTER TABLE notes ADD COLUMN said_by TEXT`,
 	`ALTER TABLE notes ADD COLUMN said_quote TEXT`,
 	`ALTER TABLE events ADD COLUMN said_by TEXT`,
+	// Comments left behind by deleted specs (a project delete did not remove
+	// them), which a spec reusing the id would otherwise inherit.
+	`DELETE FROM notes WHERE target_type = 'spec' AND target_id NOT IN (SELECT id FROM specs)`,
+	`DELETE FROM notes WHERE target_type = 'spec_anchor' AND target_id NOT IN (SELECT id FROM spec_anchors)`,
 	`UPDATE notes SET scope = CASE
         WHEN target_type = 'spec' THEN 'spec'
         WHEN quote IS NOT NULL AND quote <> '' THEN 'quote'
