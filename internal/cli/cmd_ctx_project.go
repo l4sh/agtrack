@@ -237,7 +237,7 @@ func projectAdd(c *Ctx) error {
 				}
 			}
 			if c.Bool("use") {
-				if _, err := c.S.UseProject(project); err != nil {
+				if _, err := c.S.UseProject(project, false); err != nil {
 					return err
 				}
 			}
@@ -322,7 +322,7 @@ func projectUse(c *Ctx) error {
 	if err != nil {
 		return err
 	}
-	if project, err = c.S.UseProject(project); err != nil {
+	if project, err = c.S.UseProject(project, c.Bool("sticky")); err != nil {
 		return err
 	}
 	path, _ := c.S.ProjectPath(project)
@@ -525,7 +525,7 @@ func projectFind(c *Ctx) error {
 		if len(rows) > 1 {
 			return errs.New("several projects share that remote; pick one")
 		}
-		if _, err := c.S.UseProject(matches[0]); err != nil {
+		if _, err := c.S.UseProject(matches[0], false); err != nil {
 			return err
 		}
 	}

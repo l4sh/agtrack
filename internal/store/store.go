@@ -31,7 +31,17 @@ type Store struct {
 	// CwdRepo returns the origin remote of the cwd repository, or "". The CLI
 	// injects it; tests stub it.
 	CwdRepo func() string
+	// Notices are one-line warnings for stderr (a pin ignored or expired,
+	// a write from an unlinked repo); the CLI prints them after the command.
+	Notices []string
+	// pinUsed is the pin source the last resolution fell back to, if any.
+	pinUsed, pinPath string
 }
+
+// PinUsed reports which pin (session-pin, actor-pin, pin) a write's default
+// project came from in this invocation, and that project's path; "" when the
+// write did not fall back to a pin.
+func (s *Store) PinUsed() (source, path string) { return s.pinUsed, s.pinPath }
 
 // New wraps an open database.
 func New(d *db.DB, actor string) *Store {

@@ -560,19 +560,30 @@ func actorList(v string) (string, error) {
 var boolValues = []string{"false", "true"}
 
 var configKeys = map[string]configKey{
-	"review.release":     {def: "manual", allowed: []string{"manual", "auto"}, fold: true},
-	"actor.strict":       {def: "false", allowed: boolValues, fold: true},
-	"actor.required":     {def: "false", allowed: boolValues, fold: true},
-	"rules.approvers":    {def: store.DefaultApprovers, check: actorList},
-	"next.stale_days":    {def: "7", check: positiveDays},
-	"lessons.stale_days": {def: "90", check: positiveDays},
-	"git.auto":           {def: "true", allowed: boolValues, fold: true},
+	"review.release":        {def: "manual", allowed: []string{"manual", "auto"}, fold: true},
+	"actor.strict":          {def: "false", allowed: boolValues, fold: true},
+	"actor.required":        {def: "false", allowed: boolValues, fold: true},
+	"rules.approvers":       {def: store.DefaultApprovers, check: actorList},
+	"next.stale_days":       {def: "7", check: positiveDays},
+	"lessons.stale_days":    {def: "90", check: positiveDays},
+	"git.auto":              {def: "true", allowed: boolValues, fold: true},
+	"pin.ttl":               {def: "12h", check: pinTTL},
+	"project.unlinked_repo": {def: "warn", allowed: []string{"warn", "refuse"}, fold: true},
+}
+
+// pinTTL validates config pin.ttl: 0 (never expire) or 30m, 12h, 2d.
+func pinTTL(v string) (string, error) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if _, err := store.ParseTTL(v); err != nil {
+		return "", err
+	}
+	return v, nil
 }
 
 // configOrder is the order `config get` lists settings in.
-var configOrder = []string{"review.release", "actor.strict", "actor.required", "rules.approvers", "next.stale_days", "lessons.stale_days", "git.auto"}
+var configOrder = []string{"review.release", "actor.strict", "actor.required", "rules.approvers", "next.stale_days", "lessons.stale_days", "git.auto", "pin.ttl", "project.unlinked_repo"}
 
-const configKnown = "review.release, actor.strict, actor.required, rules.approvers, next.stale_days, lessons.stale_days, git.auto"
+const configKnown = "review.release, actor.strict, actor.required, rules.approvers, next.stale_days, lessons.stale_days, git.auto, pin.ttl, project.unlinked_repo"
 
 func configGet(c *Ctx) error {
 	keys := []string{c.Str("key")}

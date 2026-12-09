@@ -1,0 +1,119 @@
+package cli
+
+import (
+	"strings"
+	"testing"
+)
+
+// resolutionEnv: two projects, shop linked to a remote, api not; the actor
+// pins api.
+func resolutionEnv(t *testing.T) (*env, *string) {
+	e := newEnv(t)
+	e.actor = "bot"
+	e.ok("ctx", "add", "acme")
+	e.ok("project", "add", "shop", "--repo", "https://github.com/acme/shop.git")
+	e.ok("project", "add", "api")
+	remote := ""
+	cwdRepoProbe = func() string { return remote }
+	return e, &remote
+}
+
+func taskProject(t *testing.T, e *env, id string) string {
+	t.Helper()
+	return obj(e.json("task", "show", id))["project"].(string) // short path
+}
+
+// Section 1: the cwd repo wins over a pin, and the pin note says so.
+func TestCwdRepoWinsOverPin(t *testing.T) {
+	e, remote := resolutionEnv(t)
+	e.ok("--session", "s1", "project", "use", "api")
+	*remote = "git@github.com:acme/shop.git"
+	_, stderr, code := e.run("--session", "s1", "task", "add", "x")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if got := taskProject(t, e, "1"); !strings.HasSuffix(got, "shop") {
+		t.Errorf("filed into %s, want shop", got)
+	}
+	if !strings.Contains(stderr, "pinned project acme/api ignored; this repo is linked to acme/shop") {
+		t.Errorf("no pin note: %q", stderr)
+	}
+	if strings.Contains(stderr, "filed in") {
+		t.Errorf("a cwd write must not echo a pin: %q", stderr)
+	}
+}
+
+// Section 1: resume and task add agree, and name the source.
+func TestResumeAndWritesAgree(t *testing.T) {
+	e, remote := resolutionEnv(t)
+	e.ok("--session", "s1", "project", "use", "api")
+	for _, r := range []string{"", "git@github.com:acme/shop.git"} {
+		*remote = r
+		p := obj(e.json("--session", "s1", "resume"))
+		id := strings.TrimSpace(e.ok("--session", "s1", "-q", "task", "add", "t"))
+		if got := taskProject(t, e, id); p["project"] != "acme/"+got {
+			t.Errorf("remote %q: resume says %v, task filed in %v", r, p["project"], got)
+		}
+		want := map[string]string{"": "session-pin", "git@github.com:acme/shop.git": "cwd"}[r]
+		if p["project_source"] != want {
+			t.Errorf("remote %q: project_source %v, want %s", r, p["project_source"], want)
+		}
+	}
+	*remote = "git@github.com:acme/shop.git"
+	if out := e.ok("--session", "s1", "resume"); !strings.Contains(out, "acme/shop (cwd repo)") {
+		t.Errorf("plain resume does not name the source:\n%s", out)
+	}
+}
+
+// Section 1: pins are per session; a pin write echoes where it filed.
+func TestSessionPinsAreSeparate(t *testing.T) {
+	e, _ := resolutionEnv(t)
+	e.ok("--session", "s1", "project", "use", "api")
+	e.ok("--session", "s2", "project", "use", "shop")
+	_, stderr, _ := e.run("--session", "s1", "task", "add", "one")
+	e.ok("--session", "s2", "task", "add", "two")
+	if got := taskProject(t, e, "1"); !strings.HasSuffix(got, "api") {
+		t.Errorf("s1 filed into %s", got)
+	}
+	if got := taskProject(t, e, "2"); !strings.HasSuffix(got, "shop") {
+		t.Errorf("s2 filed into %s", got)
+	}
+	if !strings.Contains(stderr, "→ filed in acme/api (session pin)") {
+		t.Errorf("no filed echo: %q", stderr)
+	}
+	// A third session has no pin of its own and no sticky pin to fall back on.
+	e.fails(1, "--session", "s3", "task", "add", "three")
+	e.ok("--session", "s3", "project", "use", "api", "--sticky")
+	e.ok("--session", "s4", "task", "add", "four")
+	if got := taskProject(t, e, "3"); !strings.HasSuffix(got, "api") {
+		t.Errorf("sticky pin not honoured: %s", got)
+	}
+}
+
+// Section 1: agent pins expire after pin.ttl.
+func TestPinExpires(t *testing.T) {
+	e, _ := resolutionEnv(t)
+	e.ok("--session", "s1", "project", "use", "api")
+	e.sql(`UPDATE meta SET value = '2020-01-01T00:00:00Z' WHERE key LIKE 'current_project:bot:s1:at'`)
+	_, stderr, code := e.run("--session", "s1", "task", "add", "x")
+	if code != 1 || !strings.Contains(stderr, "session pin on acme/api expired") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+	e.ok("config", "set", "pin.ttl", "0")
+	e.ok("--session", "s1", "task", "add", "x")
+	e.fails(1, "config", "set", "pin.ttl", "soon")
+}
+
+// Section 1: an unlinked repo plus a pin warns, or refuses when configured.
+func TestUnlinkedRepoWithPin(t *testing.T) {
+	e, remote := resolutionEnv(t)
+	e.ok("--session", "s1", "project", "use", "api")
+	*remote = "git@github.com:acme/scratch.git"
+	_, stderr, code := e.run("--session", "s1", "task", "add", "x")
+	if code != 0 || !strings.Contains(stderr, "not linked to any project; writing to pinned project acme/api") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+	e.ok("config", "set", "project.unlinked_repo", "refuse")
+	e.fails(1, "--session", "s1", "task", "add", "y")
+	e.ok("--session", "s1", "task", "add", "y", "-p", "api")
+}

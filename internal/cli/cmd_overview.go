@@ -346,7 +346,7 @@ func cmdInfo(c *Ctx) error {
 		return infoUsage(c)
 	}
 	ctx, _ := c.S.CurrentContext()
-	project, _ := c.S.CurrentProject()
+	project, source, _ := c.S.ResolveDefaultProject(false)
 	counts, err := c.S.TableCounts()
 	if err != nil {
 		return err
@@ -356,12 +356,20 @@ func cmdInfo(c *Ctx) error {
 	if ctx != nil {
 		ctxName = ctx.Str("name")
 	}
+	projLine := ""
 	if project != nil {
 		projName, _ = c.S.ShortPath(project)
+		projLine = fmt.Sprint(projName)
+		if label := sourceLabels[source]; label != "" {
+			projLine += " (" + label + ")"
+		}
 	}
 	obj := row.Of("version", Version, "database", db.ResolvePath(c.DBPath), "schema", int64(schema),
 		"schema_expected", int64(db.SchemaVersion), "current_context", ctxName, "current_project", projName,
 		"counts", counts, "sqlite", c.S.DB.SQLiteVersion(), "actor", nilIfEmpty(c.Actor))
+	if source != "" {
+		obj.Set("project_source", source)
+	}
 	// Only when one is detected, so output is the same outside a harness.
 	session := ""
 	if c.Session != "" {
@@ -379,7 +387,7 @@ func cmdInfo(c *Ctx) error {
 		{Label: "actor", Value: c.Actor},
 		{Label: "session", Value: session},
 		{Label: "context", Value: ctxName},
-		{Label: "project", Value: projName},
+		{Label: "project", Value: projLine},
 		{Label: "counts", Value: kvLine(counts)},
 	}, c.Color)
 }

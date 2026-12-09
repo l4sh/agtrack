@@ -51,7 +51,7 @@
    "exit": 0,
    "normalize": [],
    "now": "2026-09-01T12:02:00Z",
-   "stderr": "",
+   "stderr": "→ filed in acme/orbiter (actor pin)\n",
    "stdin": "",
    "stdout": "task 1\n",
    "tags": [

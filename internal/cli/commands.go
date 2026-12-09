@@ -169,7 +169,8 @@ func Tree() *argp.Command {
 				Flags: append([]argp.Flag{{Long: "--parent", Metavar: "REF", Help: "only subprojects of REF"}, {Long: "--top", Kind: argp.Bool, Help: "top level projects only"},
 					{Long: "--archived", Kind: argp.Bool}, {Long: "--all-contexts", Kind: argp.Bool}}, listFlags()...)},
 			{Name: "show", Help: "project detail", Run: Handler(projectShow), Args: []argp.Arg{{Name: "ref"}}},
-			{Name: "use", Help: "pin a project so later commands can omit --project", Run: Handler(projectUse), Args: []argp.Arg{{Name: "ref"}}},
+			{Name: "use", Help: "pin a project for this session so later commands outside a linked repo can omit --project", Run: Handler(projectUse), Args: []argp.Arg{{Name: "ref"}},
+				Flags: []argp.Flag{{Long: "--sticky", Kind: argp.Bool, Help: "pin it for the actor across sessions, not just this session"}}},
 			{Name: "set", Help: "rename, retitle, archive or move", Run: Handler(projectSet), Args: []argp.Arg{{Name: "ref"}},
 				Flags: append(setFlags(), argp.Flag{Long: "--move", Metavar: "DEST", Help: "move it, with its subprojects and everything in them: CONTEXT makes it top-level there, CONTEXT/PROJECT a subproject of PROJECT"})},
 			{Name: "merge", Help: "fold a project into another: its tasks, specs, repos, notes, worklog, rules and lessons move, then it is deleted", Run: Handler(projectMerge),
@@ -334,7 +335,7 @@ func Tree() *argp.Command {
 	config := &argp.Command{Name: "config", Help: "preferences stored in the database", SubRequired: true,
 		Subs: []*argp.Command{
 			{Name: "get", Help: "print a setting", Run: Handler(configGet), Args: []argp.Arg{{Name: "key", NArgs: "?"}}},
-			{Name: "set", Help: "change a setting (known: review.release, actor.strict, actor.required, rules.approvers, next.stale_days, lessons.stale_days, git.auto)", Run: Handler(configSet), Args: []argp.Arg{{Name: "key"}, {Name: "value"}}},
+			{Name: "set", Help: "change a setting (known: review.release, actor.strict, actor.required, rules.approvers, next.stale_days, lessons.stale_days, git.auto, pin.ttl, project.unlinked_repo)", Run: Handler(configSet), Args: []argp.Arg{{Name: "key"}, {Name: "value"}}},
 		}}
 
 	root := &argp.Command{Name: "agtrack", Help: "Context / project / task / subtask tracker for agents and humans.", Epilog: Epilog, SubRequired: true,

@@ -134,7 +134,7 @@ func Run(argv []string, st Streams) (code int) {
 	}
 	c.S.Session = c.Session
 	c.S.Context = c.Context
-	c.S.CwdRepo = cwdRepo
+	c.S.CwdRepo = cwdRepoProbe
 	if c.idemKey != "" {
 		c.idemSHA = requestSHA(res.Path, res.Values, c.Actor, c.Context)
 		rc, hit, err := c.S.CheckReceipt(c.idemKey, c.idemSHA)
@@ -149,6 +149,7 @@ func Run(argv []string, st Streams) (code int) {
 	if err == nil {
 		c.FlushHint()
 	}
+	c.flushNotices(err == nil && idemVerbs[strings.Join(res.Path, " ")])
 	return finish(st, format, err, c.DBPath, p, argv)
 }
 
@@ -364,4 +365,22 @@ func detectSession(flag string) (id, source string) {
 		}
 	}
 	return "", ""
+}
+
+// flushNotices prints the store's one-line warnings (a pin ignored or
+// expired, a write from an unlinked repo) on stderr, and after a create that
+// fell back to a pin, where it was filed: a misfile is visible at once.
+// Structured formats keep stderr for the error object alone.
+func (c *Ctx) flushNotices(created bool) {
+	if c.S == nil || c.structured() || c.Quiet && len(c.S.Notices) == 0 {
+		return
+	}
+	for _, n := range c.S.Notices {
+		fmt.Fprintln(c.Err, n)
+	}
+	// The human's own global pin is their convenience; an agent's pin is
+	// where misfiles come from.
+	if source, path := c.S.PinUsed(); created && (source == store.SourceSessionPin || source == store.SourceActorPin) {
+		fmt.Fprintf(c.Err, "→ filed in %s (%s)\n", path, strings.ReplaceAll(source, "-", " "))
+	}
 }
