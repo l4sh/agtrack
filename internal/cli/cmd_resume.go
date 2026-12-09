@@ -248,7 +248,13 @@ func buildResume(c *Ctx, complete bool, sections map[string]bool) (*row.Row, err
 		tflag = fmt.Sprintf(" -t %d", taskID)
 	}
 	// Key order is the documented order: stable keys, then the earlier ones.
-	packet := row.Of("project", path, "project_source", how, "repos", repos, "resolved_by", how,
+	// resolved_by keeps its earlier values (pin, cwd, flag, task); the
+	// detailed source is project_source.
+	resolvedBy := how
+	if how == store.SourceSessionPin || how == store.SourceActorPin {
+		resolvedBy = store.SourcePin
+	}
+	packet := row.Of("project", path, "project_source", how, "repos", repos, "resolved_by", resolvedBy,
 		"current_task", nil, "next_step", nil, "checkpoint", nil, "context_mismatch", nil,
 		"unacked_handoffs", []*row.Row{}, "open_notes", []*row.Row{}, "rules", []*row.Row{}, "lessons", []*row.Row{},
 		"claims", []*row.Row{}, "artifacts", []*row.Row{}, "prs", []*row.Row{}, "evidence", []*row.Row{}, "stale", nil,

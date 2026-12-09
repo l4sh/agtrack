@@ -94,14 +94,9 @@ func (s *Store) resolveSpecRef(r SpecRef, context string) *row.Row {
 		return sp
 	}
 	// Unqualified: the current (or cwd) project wins, else unique in the context.
-	var cur *row.Row
-	if p := s.currentProject(); p != nil {
-		cur = p
-	} else if remote := s.CwdRepo(); remote != "" {
-		if m := s.findProjectsByRepo(remote); len(m) == 1 {
-			cur = m[0]
-		}
-	}
+	// currentProject already prefers the cwd repo's project, inside the -c
+	// context when one is given (never a project from another context).
+	cur := s.currentProject()
 	if cur != nil {
 		if sp := s.one("SELECT * FROM specs WHERE project_id = ? AND slug = ?", cur.Int("id"), r.Slug); sp != nil {
 			return sp

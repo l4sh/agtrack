@@ -383,19 +383,23 @@ func detectSession(flag string) (id, source string) {
 
 // flushNotices prints the store's one-line warnings (a pin ignored or
 // expired, a write from an unlinked repo) on stderr, and after a create that
-// fell back to a pin, where it was filed: a misfile is visible at once.
-// Structured formats keep stderr for the error object alone.
+// fell back to an agent pin, where it was filed: a misfile is visible at
+// once. Under -f json/jsonl/yaml each goes to stderr as {"notice": "..."}.
 func (c *Ctx) flushNotices(created bool) {
-	if c.S == nil || c.structured() || c.Quiet && len(c.S.Notices) == 0 {
+	if c.S == nil {
 		return
 	}
-	for _, n := range c.S.Notices {
-		fmt.Fprintln(c.Err, n)
-	}
-	// The human's own global pin is their convenience; an agent's pin is
-	// where misfiles come from.
+	lines := append([]string{}, c.S.Notices...)
 	if source, path := c.S.PinUsed(); created && (source == store.SourceSessionPin || source == store.SourceActorPin) {
-		fmt.Fprintf(c.Err, "→ filed in %s (%s)\n", path, strings.ReplaceAll(source, "-", " "))
+		lines = append(lines, fmt.Sprintf("→ filed in %s (%s)", path, strings.ReplaceAll(source, "-", " ")))
+	}
+	for _, n := range lines {
+		if c.structured() {
+			c.Err.Write(render.JSONCompact(row.Of("notice", n)))
+			fmt.Fprintln(c.Err)
+		} else {
+			fmt.Fprintln(c.Err, n)
+		}
 	}
 }
 

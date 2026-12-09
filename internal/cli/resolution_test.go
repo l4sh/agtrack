@@ -149,3 +149,33 @@ func TestSessionPinsAcrossContexts(t *testing.T) {
 	// An unknown -c is an error, not "any context".
 	e.fails(3, "--session", "s1", "-c", "absent", "task", "add", "w")
 }
+
+// Review: resolved_by keeps its values; pin notices reach JSON users; check
+// reads rules like a read, even under project.unlinked_repo refuse.
+func TestResolutionCompat(t *testing.T) {
+	e, remote := resolutionEnv(t)
+	e.ok("--session", "s1", "project", "use", "api")
+	p := obj(e.json("--session", "s1", "resume"))
+	if p["resolved_by"] != "pin" || p["project_source"] != "session-pin" {
+		t.Errorf("resolved_by %v, project_source %v", p["resolved_by"], p["project_source"])
+	}
+	_, stderr, _ := e.run("--session", "s1", "-f", "json", "task", "add", "x")
+	if !strings.Contains(stderr, `filed in acme/api (session pin)"}`) {
+		t.Errorf("no JSON notice: %q", stderr)
+	}
+	e.ok("rule", "add", "deny", "push", "-p", "api", "--quote", "no pushes")
+	*remote = "git@github.com:acme/scratch.git"
+	e.ok("config", "set", "project.unlinked_repo", "refuse")
+	if _, _, code := e.run("--session", "s1", "check", "push"); code != ExitCheckDeny {
+		t.Errorf("check push exit %d, want deny", code)
+	}
+}
+
+// Review: a `log add -t 1 --idem K` retry hashes as before -t became repeatable.
+func TestLogAddIdemHashUnchanged(t *testing.T) {
+	one := requestSHA([]string{"log", "add"}, map[string]any{"task": "1", "body": "x"}, "bot", "")
+	list := requestSHA([]string{"log", "add"}, map[string]any{"task": []string{"1"}, "body": "x"}, "bot", "")
+	if one != list {
+		t.Errorf("single -t hashes differently: %s vs %s", one, list)
+	}
+}

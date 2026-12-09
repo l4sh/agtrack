@@ -144,8 +144,10 @@ func addScope(c *Ctx) (store.Scope, error) {
 		}
 		return store.Scope{Type: "context", ID: ctx.Int("id")}, nil
 	}
-	p, err := c.S.DefaultProject()
-	if err != nil {
+	// Reading rules resolves like a read: never refused by the write-only
+	// project.unlinked_repo policy, so a deny is never skipped.
+	p, _, err := c.S.ResolveDefaultProject(false)
+	if err != nil || p == nil {
 		return store.Scope{}, errs.Usage("give a scope: -g (global), -c CTX, -p REF or -t ID (no project is current here)")
 	}
 	return store.Scope{Type: "project", ID: p.Int("id")}, nil
@@ -184,7 +186,7 @@ func resolvePoint(c *Ctx) (store.Point, error) {
 		}
 		return store.Point{ContextID: ctx.Int("id")}, nil
 	}
-	if p, err := c.S.DefaultProject(); err == nil && p != nil {
+	if p, _, err := c.S.ResolveDefaultProject(false); err == nil && p != nil {
 		return store.Point{ProjectID: p.Int("id")}, nil
 	}
 	if ctx, err := c.S.CurrentContext(); err == nil && ctx != nil {

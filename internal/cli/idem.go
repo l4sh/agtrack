@@ -34,9 +34,18 @@ func requestSHA(path []string, values map[string]any, actor, context string) str
 	sort.Strings(keys)
 	canon := map[string]any{"op": strings.Join(path, " "), "actor": actor, "context": context}
 	in := map[string]any{}
+	op := strings.Join(path, " ")
 	for _, k := range keys {
-		if values[k] != nil && values[k] != false {
-			in[k] = values[k]
+		v := values[k]
+		// `log add -t` became repeatable; one task hashes as it always did,
+		// so a retry of a request made before keeps its receipt.
+		if op == "log add" && k == "task" {
+			if l, ok := v.([]string); ok && len(l) == 1 {
+				v = l[0]
+			}
+		}
+		if v != nil && v != false {
+			in[k] = v
 		}
 	}
 	canon["in"] = in
