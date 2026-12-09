@@ -54,8 +54,10 @@ agtrack spec watch <spec> --actor-not self --after <cursor> --timeout 29m
 1. `agtrack spec notes <spec> --open` - ids, kinds, the quoted text.
 2. Edit the markdown. The human's comments have already **pinned** the sections they
    touched (one `<!-- agtrack:id ... -->` line each) - those diffs are expected; leave them.
-3. **Commit only the spec file** (`git commit -- path/to/spec.md`): other work may be in
-   progress in the same tree. `spec sync` refuses a file with uncommitted changes (exit 4).
+3. **Commit only the spec file** (`git commit -- path/to/spec.md`) when the repo's rules ask
+   for committed specs: other work may be in progress in the same tree. `spec sync` imports
+   an uncommitted file too, marking the revision `(uncommitted)`; it refuses one (exit 4)
+   only under `config spec.require_commit true`.
 4. `agtrack spec sync <spec>` - imports a new revision. Pins create revisions too, so the
    number jumps; that is normal.
 5. `agtrack note reply <id> "what changed, in which revision"`. Where you chose specifics

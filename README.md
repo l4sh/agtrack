@@ -286,6 +286,42 @@ then identical heading elsewhere (moved), then body similarity (renamed, with a
 confidence), else new. A pinned section that disappears is **orphaned, never deleted**, and
 keeps its notes and links; splits and merges are never guessed (`spec relink`).
 
+**No commit needed.** `spec add` and `spec sync` import the file as it is on disk. A
+revision whose file differs from HEAD is marked **uncommitted** (`v7 (uncommitted)` in `spec
+status`, `toc` and the viewer); commit and blob are recorded only for a clean file. An
+uncommitted revision can be approved, and the approval says so. `config set
+spec.require_commit true` restores the old rule: `add`, `sync` and `approve` of an
+uncommitted revision fail with exit 4. Each revision records the branch it came from.
+
+**Stored specs** live only in the store, with no file:
+
+```sh
+agtrack spec add --stored auth -p acme/shop --title "Auth" --from draft.md   # or --from - (stdin)
+agtrack spec sync auth --from draft.md                                       # the next revision
+agtrack spec export auth -o docs/auth.md                                     # write it out
+agtrack spec mv auth docs/auth.md                                            # make it a file spec
+```
+
+Their pins live in the store and are written into exports, so an exported file round-trips
+through `spec add`. Every revision is capped at 4 MiB.
+
+**Export and lifecycle:**
+
+- `spec export SPEC [--rev N] [-o FILE] [--no-pins] [--force]`: the revision byte for byte
+  (stdout by default; `-o` refuses an existing file without `--force`).
+- `spec mv SPEC [PATH] [--repo-root DIR] [-p PROJECT] [--slug NEW] [--stored]` relocates a
+  spec and keeps its revisions, notes, approvals and task links. It imports the file at the
+  new path if its content differs, and `--stored` detaches it from its file.
+- `spec relocate --from-root OLD --to-root NEW` follows a renamed checkout for every spec
+  under it.
+- `spec retire SPEC [--superseded-by SPEC] [--note TEXT]` hides a spec from `spec ls` (`--all`
+  shows it). Writes to a retired spec fail with exit 4 naming the successor;
+  `spec unretire` reverses it.
+- `doctor` reports `spec_missing_file`.
+- `spec link SPEC@N#section TASK` (or `--rev N`) links a section that exists only in an
+  older revision, for example one from another branch. `spec stale` reports the link until
+  the head carries the section.
+
 ### Reviewing a spec in the browser
 
 ```sh

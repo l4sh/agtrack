@@ -234,6 +234,17 @@ is `tokens__rotation`); duplicate headings under different parents get different
 and leading numbers are dropped. The first note or task link on a section **pins** it
 with one `<!-- agtrack:id key -->` line above the heading, so the address survives renames.
 
+- **No commit needed:** `spec add`/`sync` import the working copy; a revision that differs
+  from HEAD is marked `(uncommitted)` (the project may require commits with `config set
+  spec.require_commit true`). Commit the spec anyway when the repo's rules say so.
+- **Stored specs** have no file: `spec add --stored <slug> -p P --from draft.md|-`, `spec sync
+  <slug> --from FILE|-`. `spec export <spec> [--rev N] [-o FILE]` prints or writes any revision.
+- **Lifecycle:** `spec mv <spec> <new path> [--repo-root D] [-p P]` after moving a file or
+  repo; `spec relocate --from-root OLD --to-root NEW` after renaming a checkout; `spec retire
+  <spec> --superseded-by <new>` instead of registering a second slug and leaving the old one.
+- **Another branch's revision:** `spec link <spec>@N#<section> <task>` links a section only
+  revision N has.
+
 **Reviewing a spec with a human** (serve, comments, replies, approval) has its own
 procedure and several traps: read [references/spec-review.md](references/spec-review.md)
 before running `spec serve`.
