@@ -596,7 +596,8 @@ async function render(opts = {}) {
     }
   }
   window.scrollTo(0, scroll);
-  if (!opts.keepScroll && !focus) view.focus({ preventScroll: true });
+  // A dialog or the palette opened while this view loaded keeps the focus.
+  if (!opts.keepScroll && !focus && !modalOpen()) view.focus({ preventScroll: true });
   refreshBadge();
 }
 

@@ -2251,8 +2251,13 @@ function indexText() {
     const block = n.parentElement.closest(BLOCK_SEL) || n.parentElement;
     if (!next || (next.parentElement.closest(BLOCK_SEL) || next.parentElement) !== block) blockEnds.add(kbdSel.starts[i] + n.data.length);
   });
-  const re = /[.!?]+["'”’)\]]*(?=\s)/g;
-  for (let m = re.exec(kbdSel.text); m; m = re.exec(kbdSel.text)) sentenceEnds.add(m.index + m[0].length);
+  // One pass: each punctuation run is matched once and the character after
+  // it tested directly (a lookahead here retried long runs from every offset).
+  const re = /[.!?]+["'”’)\]]*/g;
+  for (let m = re.exec(kbdSel.text); m; m = re.exec(kbdSel.text)) {
+    const end = m.index + m[0].length;
+    if (end < kbdSel.text.length && /\s/.test(kbdSel.text[end])) sentenceEnds.add(end);
+  }
   kbdSel.bounds = {
     block: Array.from(blockEnds).sort((a, b) => a - b),
     sentence: Array.from(new Set([...blockEnds, ...sentenceEnds])).sort((a, b) => a - b),
@@ -2470,12 +2475,21 @@ function closeCommentDialog() {
   popModal(el.commentDialog);
 }
 
+/**
+ * A range quote as the server keeps it at most (4 KiB): its head and tail. Shortened
+ * here too, so a selection over a long spec never exceeds the request size limit.
+ */
+function shortQuote(q) {
+  if (!q || q.length <= 4096) return q;
+  return q.slice(0, 2048) + "…" + q.slice(-2048);
+}
+
 /** The note POST body for the chosen scope: only what that scope is anchored to. */
 function commentPayload(c, scope, kind, body) {
   const p = { kind, body, parent_id: null, scope };
   if (scope === "quote") Object.assign(p, { section: c.section, quote: c.quote, prefix: c.prefix, suffix: c.suffix });
   else if (scope === "section" || scope === "subtree") p.section = c.section;
-  else if (scope === "range") Object.assign(p, { section: c.section, span: c.span, quote: c.quote });
+  else if (scope === "range") Object.assign(p, { section: c.section, span: c.span, quote: shortQuote(c.quote) });
   return p;
 }
 

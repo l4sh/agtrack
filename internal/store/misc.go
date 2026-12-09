@@ -489,9 +489,11 @@ func (s *Store) resolveNoteThread(id int64, rationale string, reopen, withReplie
 			if !spec || !withReplies {
 				return
 			}
-			for _, c := range s.q(thread+`SELECT id FROM notes WHERE id IN (SELECT id FROM thread) AND resolved_at = ? AND resolved_by IS ? AND resolution IS NULL ORDER BY id`,
-				id, n.Str("resolved_at"), n.Get("resolved_by")) {
-				s.exec("UPDATE notes SET resolved_at = NULL, resolved_by = NULL WHERE id = ?", c.Int("id"))
+			// Exactly the replies this note's resolve cascaded to: they carry
+			// its mark, so a reply resolved on its own stays resolved.
+			for _, c := range s.q(thread+`SELECT id FROM notes WHERE id IN (SELECT id FROM thread) AND resolution = ? ORDER BY id`,
+				id, cascadeMark(id)) {
+				s.exec("UPDATE notes SET resolved_at = NULL, resolved_by = NULL, resolution = NULL WHERE id = ?", c.Int("id"))
 				s.event("note", c.Int("id"), "note-reopened", fmt.Sprintf("reopened with #%d", id), taskID, projectID, "")
 			}
 			return
@@ -511,8 +513,8 @@ func (s *Store) resolveNoteThread(id int64, rationale string, reopen, withReplie
 			return
 		}
 		for _, c := range s.q(thread+`SELECT id FROM notes WHERE id IN (SELECT id FROM thread) AND resolved_at IS NULL ORDER BY id`, id) {
-			s.exec("UPDATE notes SET resolved_at = ?, resolved_by = ? WHERE id = ?", now, nullable(s.Actor), c.Int("id"))
-			s.event("note", c.Int("id"), "note-resolved", fmt.Sprintf("resolved with #%d", id), taskID, projectID, "")
+			s.exec("UPDATE notes SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE id = ?", now, nullable(s.Actor), cascadeMark(id), c.Int("id"))
+			s.event("note", c.Int("id"), "note-resolved", cascadeMark(id), taskID, projectID, "")
 			cascaded++
 		}
 		if cascaded > 0 {
@@ -522,6 +524,9 @@ func (s *Store) resolveNoteThread(id int64, rationale string, reopen, withReplie
 	r = s.one("SELECT * FROM notes WHERE id = ?", id)
 	return r, changed, cascaded, nil
 }
+
+// cascadeMark is the resolution of a reply resolved with its thread's root.
+func cascadeMark(rootID int64) string { return fmt.Sprintf("resolved with #%d", rootID) }
 
 // noteScope finds the task/project a note belongs to, for event scoping.
 func (s *Store) noteScope(n *row.Row) (taskID, projectID int64) {

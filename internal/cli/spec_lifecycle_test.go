@@ -447,3 +447,49 @@ func TestSpecFileWritesStayPut(t *testing.T) {
 		t.Errorf("a refused move left %s behind", outside)
 	}
 }
+
+// Review: undo reopens exactly the replies the resolve closed.
+func TestUndoReopensOnlyCascadedReplies(t *testing.T) {
+	e := newSpecEnv(t)
+	e.actor = "bot"
+	e.ok("spec", "add", e.file)
+	root := strings.TrimSpace(e.ok("-q", "spec", "note", "auth#overview", "root"))
+	r1 := strings.TrimSpace(e.ok("-q", "note", "reply", root, "own resolve"))
+	r2 := strings.TrimSpace(e.ok("-q", "note", "reply", root, "cascaded"))
+	e.ok("note", "resolve", r1)
+	e.ok("note", "resolve", root)
+	e.ok("note", "reopen", "--thread", root)
+	state := func(id string) any { return obj(e.json("note", "show", id))["resolved_at"] }
+	if state(root) != nil || state(r2) != nil {
+		t.Errorf("root or cascaded reply still resolved")
+	}
+	if state(r1) == nil {
+		t.Errorf("a reply resolved on its own was reopened by undo")
+	}
+}
+
+// Review: `spec notes SPEC#last` shows a range's replies too; --no-pins keeps
+// pin-like lines inside code fences.
+func TestRangeRepliesAndFencedPins(t *testing.T) {
+	e := newSpecEnv(t)
+	e.ok("spec", "add", e.file)
+	root := strings.TrimSpace(e.ok("-q", "spec", "note", "auth#tokens..sessions", "range"))
+	e.ok("note", "reply", root, "a reply")
+	if out := e.ok("spec", "notes", "auth#sessions"); !strings.Contains(out, "a reply") {
+		t.Errorf("range reply missing from the last section's notes:\n%s", out)
+	}
+}
+
+func TestExportNoPinsKeepsFencedExample(t *testing.T) {
+	e := newSpecEnv(t)
+	src := "# Doc\n\n## Pins\n\n```md\n<!-- agtrack:id tokens -->\n## Tokens\n```\n"
+	p := filepath.Join(e.repo, "doc.md")
+	if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.commit()
+	e.ok("spec", "add", p)
+	if out := e.ok("spec", "export", "doc", "--no-pins"); !strings.Contains(out, "<!-- agtrack:id tokens -->") {
+		t.Errorf("fenced example stripped:\n%s", out)
+	}
+}

@@ -575,7 +575,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 		// resolve, or reopen (the viewer's undo): both answer with the note.
 		idPart, action, _ := strings.Cut(strings.TrimPrefix(tail, "note/"), "/")
 		nid, err := strconv.ParseInt(idPart, 10, 64)
-		if err != nil || nid <= 0 {
+		if err != nil || nid <= 0 || (action != "resolve" && action != "reopen") {
 			writeErr(w, http.StatusNotFound, "not_found", "no such note")
 			return
 		}

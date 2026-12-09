@@ -900,7 +900,8 @@ func (b *browser) Write(req web.BrowseRequest) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return b.exec("note", "reopen", "--", id)
+		// The browse app's Undo: reopen the replies the resolve cascaded to.
+		return b.exec("note", "reopen", "--thread", "--", id)
 	case "note.ack":
 		id, err := b.taskID(ref)
 		if err != nil {

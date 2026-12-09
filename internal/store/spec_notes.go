@@ -494,8 +494,12 @@ func (s *Store) SpecNotes(specID int64, section string, openOnly bool) (out []*r
 		if sec.IsNull("anchor_id") {
 			return []*row.Row{}, nil
 		}
-		q = "SELECT * FROM notes WHERE ((target_type = 'spec_anchor' AND target_id = ?) OR span_anchor_id = ?)"
-		args = []any{sec.Int("anchor_id"), sec.Int("anchor_id")}
+		// Replies of a range ending here carry the first section's target,
+		// so they are found through their thread's root.
+		q = `SELECT * FROM notes WHERE ((target_type = 'spec_anchor' AND target_id = ?) OR span_anchor_id = ?
+  OR id IN (WITH RECURSIVE thread(id) AS (SELECT id FROM notes WHERE parent_id IN (SELECT id FROM notes WHERE span_anchor_id = ?)
+    UNION ALL SELECT n.id FROM notes n JOIN thread t ON n.parent_id = t.id) SELECT id FROM thread))`
+		args = []any{sec.Int("anchor_id"), sec.Int("anchor_id"), sec.Int("anchor_id")}
 	}
 	out = []*row.Row{}
 	if openOnly {

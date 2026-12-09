@@ -36,8 +36,12 @@ async function run(browser, width, scheme) {
   check(true, `${tag} Enter opens the task`);
 
   await page.keyboard.press("Control+k");
+  await page.waitForFunction(() => document.activeElement && document.activeElement.classList.contains("kb-input"));
   await page.keyboard.type("#2");
-  check((await page.locator(".kb-opt").first().locator(".kb-label").innerText()) === "Go to task #2", `${tag} #2 offers task 2`);
+  const offered = await page
+    .waitForFunction(() => { const l = document.querySelector(".kb-opt .kb-label"); return l && l.textContent === "Go to task #2"; }, null, { timeout: 5000 })
+    .then(() => true, () => false);
+  check(offered, `${tag} #2 offers task 2`);
   await page.keyboard.press("Escape");
 
   await page.keyboard.press("Control+k");
@@ -46,6 +50,12 @@ async function run(browser, width, scheme) {
   check((await page.locator(".kb-palette img").count()) === 0 && !(await page.evaluate(() => window.__xss)), `${tag} a task title with <img onerror> is text in the palette`);
   await page.keyboard.press("Escape");
   check(!(await page.locator(".kb-palette").isVisible()), `${tag} Esc closes the palette`);
+
+  await page.keyboard.press("Control+k");
+  await page.waitForFunction(() => document.activeElement && document.activeElement.classList.contains("kb-input"));
+  await page.keyboard.press("Control+k");
+  await page.waitForTimeout(100);
+  check(!(await page.locator(".kb-palette").isVisible()), `${tag} Ctrl+K in the palette closes it`);
 
   await page.keyboard.press("Control+k");
   await page.keyboard.type(">open notes");

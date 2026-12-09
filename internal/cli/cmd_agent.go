@@ -418,7 +418,12 @@ func noteReopen(c *Ctx) error {
 	if err != nil {
 		return err
 	}
-	_, changed, err := c.S.ResolveNote(id, "", true)
+	var changed bool
+	if c.Bool("thread") {
+		_, changed, err = c.S.ReopenNoteThread(id)
+	} else {
+		_, changed, err = c.S.ResolveNote(id, "", true)
+	}
 	if err != nil {
 		return err
 	}

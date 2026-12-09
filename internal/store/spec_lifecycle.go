@@ -27,8 +27,16 @@ var pinLineRe = regexp.MustCompile(`^[ \t]*<!--[ \t]*agtrack:id[ \t]+[^ \t>]+[ \
 func stripPins(src []byte) []byte {
 	lines := strings.SplitAfter(string(src), "\n")
 	var b strings.Builder
+	fence := ""
 	for _, l := range lines {
-		if pinLineRe.MatchString(strings.TrimSuffix(l, "\n")) {
+		t := strings.TrimSpace(l)
+		// Lines inside a fenced code block are content, even when they look
+		// like a pin (a spec that documents the pin syntax keeps its example).
+		if fence == "" && (strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~")) {
+			fence = t[:3]
+		} else if fence != "" && strings.HasPrefix(t, fence) {
+			fence = ""
+		} else if fence == "" && pinLineRe.MatchString(strings.TrimSuffix(l, "\n")) {
 			continue
 		}
 		b.WriteString(l)

@@ -86,7 +86,11 @@ const modals = [];
  */
 export function pushModal(root, opts = {}) {
   popModal(root, false);
-  modals.push({ root, onEscape: opts.onEscape, returnTo: opts.returnTo || document.activeElement });
+  // Never return focus into the dialog itself (its field may still hold focus
+  // from the last time it was open).
+  let returnTo = opts.returnTo || document.activeElement;
+  if (returnTo && root.contains(returnTo)) returnTo = null;
+  modals.push({ root, onEscape: opts.onEscape, returnTo });
 }
 
 /** popModal unregisters a dialog and (by default) returns focus to its opener. */
@@ -97,6 +101,9 @@ export function popModal(root, restore = true) {
   if (restore && m.returnTo && m.returnTo.isConnected && typeof m.returnTo.focus === "function") {
     m.returnTo.focus({ preventScroll: true });
   }
+  // A closed dialog must not keep the focus (the opener may no longer take
+  // it): keys would go to a hidden field and count as typing.
+  if (root.contains(document.activeElement)) document.activeElement.blur();
 }
 
 /** Whether any registered dialog is open. */
@@ -344,8 +351,12 @@ export function createPalette(opts) {
     } else if (ev.key === "Enter" && !ev.isComposing) {
       ev.preventDefault();
       runAt(active);
-    } else if ((ev.metaKey || ev.ctrlKey) && (ev.key === "k" || ev.key === "K")) {
+    } else if ((ev.metaKey || ev.ctrlKey) && (ev.key === "k" || ev.key === "K") && !backdrop.hidden) {
+      // Closing here, the event must not reach the page's own Ctrl+K toggle,
+      // which would reopen the palette. Only while it is open: focus can stay
+      // on the hidden field after a command ran, and then Ctrl+K must open it.
       ev.preventDefault();
+      ev.stopPropagation();
       close();
     }
   });

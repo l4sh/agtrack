@@ -330,7 +330,8 @@ func Tree() *argp.Command {
 		Subs: []*argp.Command{
 			{Name: "resolve", Help: "resolve a note (with an optional rationale)", Run: Handler(noteResolve), Args: []argp.Arg{{Name: "id"}},
 				Flags: []argp.Flag{{Long: "--note", Help: "why it is resolved"}}},
-			{Name: "reopen", Help: "reopen a resolved note", Run: Handler(noteReopen), Args: []argp.Arg{{Name: "id"}}},
+			{Name: "reopen", Help: "reopen a resolved note", Run: Handler(noteReopen), Args: []argp.Arg{{Name: "id"}},
+				Flags: []argp.Flag{{Long: "--thread", Kind: argp.Bool, Help: "also reopen the replies its resolve closed with it (undo)"}}},
 			{Name: "rm", Aliases: []string{"delete"}, Help: "delete a note", Run: Handler(noteRm), Args: []argp.Arg{{Name: "id"}}},
 			{Name: "reply", Help: "reply to a note thread", Run: Handler(noteReply), Args: []argp.Arg{{Name: "id"}, {Name: "body", NArgs: "+"}},
 				Flags: []argp.Flag{saidByFlag, saidQuoteFlag}},
