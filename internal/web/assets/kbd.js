@@ -218,7 +218,7 @@ export function rank(entries, raw) {
     const i = recent.indexOf(id);
     return i < 0 ? 0 : RECENT_MAX - i;
   };
-  const pool = entries.filter((e) => !group || e.group === group);
+  const pool = entries.filter((e) => !group || e.group === group || e.group === "any");
   const scored = [];
   for (const e of pool) {
     let s;
@@ -244,7 +244,9 @@ let paletteSeq = 0;
 
 /**
  * createPalette({load}) builds the palette once. load() returns (or resolves to) the entries
- * available right now: {id, kind, group: "command"|"doc"|"work", label, detail?, key?, match?, run()}.
+ * available right now: {id, kind, group: "command"|"doc"|"work"|"any", label, detail?, key?, match?, run()}.
+ * load(more) may also call more(entries) later, as data arrives. opts.dynamic(text) returns
+ * entries computed from the typed text.
  */
 export function createPalette(opts) {
   const uid = "kb-pal-" + ++paletteSeq;
@@ -297,7 +299,8 @@ export function createPalette(opts) {
   }
 
   function renderList() {
-    shown = rank(entries, input.value);
+    // opts.dynamic(text) adds entries computed from what was typed (browse: "#123" → task 123).
+    shown = rank(opts.dynamic ? entries.concat(opts.dynamic(input.value) || []) : entries, input.value);
     list.textContent = "";
     shown.forEach((e, i) => {
       const li = el(

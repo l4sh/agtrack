@@ -1070,3 +1070,55 @@ a:focus-visible {
 .b-checkpoint-next {
   margin: 0 0 0.3rem;
 }
+
+/* --- keyboard layer (browse.js; palette and help in kbd.css) ---------------------- */
+
+.b-kbd-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+}
+.b-kbd-btn kbd {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-badge);
+  background: var(--surface);
+  color: var(--text-3);
+}
+.b-link-btn.b-link-quiet {
+  color: var(--text-muted);
+}
+/* a list row focused with j / k */
+#view [tabindex="-1"]:focus {
+  outline: none;
+}
+#view [tabindex="-1"]:focus-visible {
+  outline: 2px solid var(--indigo);
+  outline-offset: 2px;
+  border-radius: var(--radius-badge);
+}
+@media (max-width: 767px) {
+  .b-hide-sm {
+    display: none !important;
+  }
+  /* Phone: the nav scrolls sideways so the palette and help buttons stay on screen. */
+  .b-top {
+    gap: 8px;
+    padding: 0 12px;
+  }
+  .b-nav {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+  }
+  .b-nav a {
+    white-space: nowrap;
+  }
+  .b-top .b-spacer {
+    display: none;
+  }
+}
