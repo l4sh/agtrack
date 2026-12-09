@@ -56,6 +56,13 @@ func TestSplitViewBrowser(t *testing.T) {
 	runBrowserScript(t, "split-view.js")
 }
 
+// TestKeyboardBrowser drives the keyboard layer (testdata/keyboard.js): a keyboard-only
+// walkthrough, the command palette, comment scopes, one-step resolve with undo, and untrusted
+// headings in the palette and on cards, at 1280 and 390 px, light and dark.
+func TestKeyboardBrowser(t *testing.T) {
+	runBrowserScript(t, "keyboard.js")
+}
+
 // runBrowserScript runs a Playwright script from testdata against the fixture
 // server, with the page URL as its argument.
 func runBrowserScript(t *testing.T, script string) {
@@ -247,6 +254,22 @@ func (s *devServer) handleAPI(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(sub, "/resolve") && r.Method == http.MethodPost:
 		id := strings.TrimSuffix(strings.TrimPrefix(sub, "note/"), "/resolve")
 		s.resolveNote(w, r, id)
+	case strings.HasSuffix(sub, "/reopen") && r.Method == http.MethodPost:
+		id := strings.TrimSuffix(strings.TrimPrefix(sub, "note/"), "/reopen")
+		s.reopenNote(w, r, id)
+	case sub == "markdown" && r.Method == http.MethodGet:
+		s.mu.Lock()
+		spec, _ := s.doc["spec"].(map[string]any)
+		slug, _ := spec["slug"].(string)
+		s.mu.Unlock()
+		rev := r.URL.Query().Get("rev")
+		if _, err := strconv.Atoi(rev); err != nil {
+			devErr(w, http.StatusBadRequest, "invalid_argument", "rev must be a number")
+			return
+		}
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-r%s.md"`, slug, rev))
+		fmt.Fprintf(w, "# %s\n\nrevision %s, pins=%s\n", slug, rev, r.URL.Query().Get("pins"))
 	case sub == "release" && r.Method == http.MethodPost:
 		s.release(w, r)
 	case sub == "approve" && r.Method == http.MethodPost:
@@ -257,6 +280,8 @@ func (s *devServer) handleAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 type noteRequest struct {
+	Scope    string `json:"scope"`
+	Span     string `json:"span"`
 	Section  string `json:"section"`
 	Quote    string `json:"quote"`
 	Prefix   string `json:"prefix"`
@@ -320,11 +345,29 @@ func (s *devServer) createNote(w http.ResponseWriter, r *http.Request) {
 	id := s.nextNote
 	s.nextNote++
 	var parentID any
+	scope := req.Scope
 	if req.ParentID != nil {
 		parentID = *req.ParentID
+		scope = ""
+	} else if scope == "" {
+		// The real server infers the scope the same way (store.SpecNoteInput).
+		switch {
+		case req.Span != "":
+			scope = "range"
+		case req.Section == "":
+			scope = "spec"
+		case req.Quote != "":
+			scope = "quote"
+		default:
+			scope = "section"
+		}
+	}
+	if scope == "spec" {
+		section, anchor = "", ""
 	}
 	note := map[string]any{
-		"id": id, "section": nullableString(section), "anchor": anchor,
+		"scope": nullableString(scope), "span": nullableString(req.Span), "orphaned": false,
+		"id": id, "section": nullableString(section), "anchor": nullableString(anchor),
 		"kind": req.Kind, "body": req.Body, "actor": s.actor(),
 		"created_at": time.Now().UTC().Format(time.RFC3339),
 		"quote":      nullableString(req.Quote), "quote_ok": true,
@@ -361,9 +404,50 @@ func (s *devServer) resolveNote(w http.ResponseWriter, r *http.Request, idStr st
 		n, _ := raw.(map[string]any)
 		if numID(n["id"]) == id {
 			if n["resolved_at"] == nil {
-				n["resolved_at"] = time.Now().UTC().Format(time.RFC3339)
+				now := time.Now().UTC().Format(time.RFC3339)
+				n["resolved_at"] = now
 				n["resolved_by"] = s.actor()
+				// As the store does: resolving a thread resolves its open replies.
+				for _, raw := range notes {
+					if c, _ := raw.(map[string]any); numID(c["parent_id"]) == id && c["resolved_at"] == nil {
+						c["resolved_at"] = now
+						c["resolved_by"] = s.actor()
+						c["cascaded"] = true
+					}
+				}
 				s.publish("spec-note-resolved", fmt.Sprint(n["section"]), req.Note)
+			}
+			devJSON(w, http.StatusOK, map[string]any{"note": n})
+			return
+		}
+	}
+	devErr(w, http.StatusNotFound, "not_found", "note not found")
+}
+
+func (s *devServer) reopenNote(w http.ResponseWriter, r *http.Request, idStr string) {
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil {
+		devErr(w, http.StatusBadRequest, "invalid_argument", "bad note id")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	notes, _ := s.doc["notes"].([]any)
+	for _, raw := range notes {
+		n, _ := raw.(map[string]any)
+		if numID(n["id"]) == id {
+			if n["resolved_at"] != nil {
+				n["resolved_at"] = nil
+				n["resolved_by"] = nil
+				// The undo restores the replies the resolve cascaded to.
+				for _, raw := range notes {
+					if c, _ := raw.(map[string]any); numID(c["parent_id"]) == id && c["cascaded"] == true {
+						c["resolved_at"] = nil
+						c["resolved_by"] = nil
+						delete(c, "cascaded")
+					}
+				}
+				s.publish("note-reopened", fmt.Sprint(n["section"]), "")
 			}
 			devJSON(w, http.StatusOK, map[string]any{"note": n})
 			return

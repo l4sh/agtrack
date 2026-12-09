@@ -1,0 +1,299 @@
+/* agtrack keyboard layer (kbd.js): command palette, keyboard help, undo toast action.
+   Shared by the spec viewer and the browse app; tokens come from base.css. */
+
+.kb-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.35);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.kb-backdrop[hidden] {
+  display: none !important;
+}
+.kb-backdrop-top {
+  align-items: flex-start;
+  padding-top: min(12vh, 96px);
+}
+
+.kb-palette,
+.kb-help {
+  width: min(640px, 100%);
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sheet);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+.kb-backdrop-top .kb-palette {
+  max-height: min(560px, calc(100dvh - 32px - min(12vh, 96px)));
+}
+
+.kb-input {
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 14px 16px;
+  font: inherit;
+  font-size: 15px;
+  color: var(--text);
+  background: transparent;
+  outline: none;
+}
+.kb-input::placeholder {
+  color: var(--text-faint);
+}
+
+.kb-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+.kb-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  min-width: 0;
+}
+.kb-opt.is-active {
+  background: var(--indigo-soft);
+  box-shadow: inset 2px 0 0 var(--indigo);
+}
+.kb-kind {
+  flex-shrink: 0;
+  width: 64px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.kb-kind-command {
+  color: var(--indigo-ink);
+}
+.kb-kind-thread,
+.kb-kind-note {
+  color: var(--amber-ink);
+}
+.kb-kind-task {
+  color: var(--emerald-ink);
+}
+.kb-label {
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.kb-detail {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb-key {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.kb-empty {
+  margin: 0;
+  padding: 16px;
+  color: var(--text-faint);
+  text-align: center;
+}
+.kb-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.kb-foot kbd,
+.kb-help kbd,
+.kb-opt kbd {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-badge);
+  background: var(--surface);
+  color: var(--text-3);
+}
+
+/* help overlay */
+.kb-help {
+  width: min(760px, 100%);
+  padding: 18px 20px;
+  gap: 14px;
+  overflow-y: auto;
+}
+.kb-help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.kb-help h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+.kb-close {
+  border: 0;
+  background: transparent;
+  font-size: 22px;
+  line-height: 1;
+  color: var(--text-muted);
+  padding: 2px 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.kb-close:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.kb-help-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px 28px;
+}
+.kb-help-group h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--indigo-ink);
+}
+.kb-help-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 5px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.kb-help-list dt {
+  white-space: nowrap;
+}
+.kb-help-list dd {
+  margin: 0;
+  color: var(--text-3);
+}
+
+.kb-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 13px;
+  color: var(--text-2);
+  cursor: pointer;
+  position: relative;
+}
+.kb-switch-input {
+  position: absolute;
+  opacity: 0;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  cursor: pointer;
+}
+.kb-switch-track {
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  position: relative;
+  flex-shrink: 0;
+  transition: background 0.15s;
+}
+.kb-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: var(--shadow-xs);
+  transition: transform 0.15s;
+}
+.kb-switch-input:checked + .kb-switch-track {
+  background: var(--indigo);
+}
+.kb-switch-input:checked + .kb-switch-track::after {
+  transform: translateX(16px);
+}
+.kb-switch-input:focus-visible + .kb-switch-track {
+  outline: 2px solid var(--indigo);
+  outline-offset: 2px;
+}
+.kb-switch-state {
+  font-weight: 600;
+  color: var(--text);
+}
+.kb-switch-note {
+  flex-basis: 100%;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* the Undo (or other) action inside a toast */
+.toast-action {
+  margin-left: 12px;
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: var(--radius-badge);
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.toast-action:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.toast-action:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+@media (max-width: 600px) {
+  .kb-kind {
+    width: auto;
+  }
+  .kb-detail,
+  .kb-foot-prefix {
+    display: none;
+  }
+  .kb-backdrop-top {
+    padding-top: 16px;
+  }
+}

@@ -8,7 +8,10 @@
 //   - The capability token lives in memory only; it is stripped from the address bar on load
 //     and sent as a header, never re-embedded in the DOM or in fetch bodies.
 
+import { createPalette, createHelp, pushModal, popModal, modalOpen, singleKeysOn, isTyping, radioGroup, MOD } from "./kbd.js";
+
 const SELECTION_CONTEXT_CHARS = 32;
+const UNDO_MS = 8000;
 const SSE_DEBOUNCE_MS = 300;
 const WORDS_PER_MINUTE = 200;
 const COMFORT_KEY = "agtrack.viewer.comfort";
@@ -124,7 +127,41 @@ function fetchDiff(req) {
 const postNote = (payload) => api(apiPath("/note"), { method: "POST", body: payload });
 const postResolve = (noteId, note) =>
   api(apiPath(`/note/${noteId}/resolve`), { method: "POST", body: { note: note || "" } });
+const postReopen = (noteId) => api(apiPath(`/note/${noteId}/reopen`), { method: "POST", body: {} });
 const postRelease = () => api(apiPath("/release"), { method: "POST", body: {} });
+
+/**
+ * downloadMarkdown saves revision rev of the spec (pins included) as <slug>-r<rev>.md. The
+ * page fetches it with the token header and hands the bytes to a blob URL, so the token never
+ * appears in a link.
+ */
+async function downloadMarkdown(rev) {
+  const headers = session.token ? { "X-Agtrack-Token": session.token } : {};
+  let res;
+  try {
+    res = await fetch(apiPath(`/markdown?rev=${encodeURIComponent(rev)}&pins=1`), { headers });
+  } catch {
+    throw new ApiError("network_error", "Could not reach the server.");
+  }
+  if (!res.ok) {
+    let msg = res.status === 404 ? "This server cannot export markdown yet." : res.statusText || "Download failed.";
+    try {
+      const p = JSON.parse(await res.text());
+      if (p && p.message && res.status !== 404) msg = p.message;
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError("download_failed", msg);
+  }
+  const blob = await res.blob();
+  const slug = String((state.doc && state.doc.spec && state.doc.spec.slug) || "spec").replace(/[^a-z0-9-]/gi, "-");
+  const url = URL.createObjectURL(blob);
+  const a = h("a", { href: url, download: `${slug}-r${rev}.md`, hidden: true });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
 const postApprove = (payload) => api(apiPath("/approve"), { method: "POST", body: payload });
 
 // ---------------------------------------------------------------------------
@@ -207,6 +244,8 @@ const state = {
   activeSection: null, // slug of the section in view
   openReplyFor: new Set(), // root note ids with an open reply box
   openResolveFor: new Set(), // note ids with an open resolve box
+  expanded: new Set(), // resolved root ids shown in full (resolved threads start collapsed)
+  focusSection: null, // slug of the section with the keyboard focus ring (j/k)
   drafts: new Map(), // "reply:ID" / "resolve:ID" → unsent text, kept across re-renders
   mermaidCache: new Map(), // mermaid source → svg markup produced by mermaid itself
   es: null,
@@ -280,6 +319,14 @@ const el = {
   approveBuildNoteAdd: $("approve-build-note-add"),
   approveError: $("approve-error"),
   toast: $("toast"),
+  specStorage: $("spec-storage"),
+  retiredBanner: $("retired-banner"),
+  commentScope: $("comment-scope"),
+  commentTitle: $("comment-title"),
+  btnPalette: $("btn-palette"),
+  btnHelp: $("btn-help"),
+  btnDownload: $("btn-download"),
+  btnCommentSpec: $("btn-comment-spec"),
 };
 
 // ---------------------------------------------------------------------------
@@ -287,14 +334,34 @@ const el = {
 // ---------------------------------------------------------------------------
 
 let toastTimer = null;
-function showToast(message, isError) {
-  el.toast.textContent = message;
+/** showToast(message, isError, action?) — action {label, run} adds a button (Undo) for 8 s. */
+function showToast(message, isError, action) {
+  el.toast.textContent = "";
+  el.toast.appendChild(h("span", null, message));
+  if (action) {
+    el.toast.appendChild(
+      h("button", {
+        type: "button",
+        class: "toast-action",
+        text: action.label,
+        on: {
+          click: () => {
+            el.toast.hidden = true;
+            action.run();
+          },
+        },
+      })
+    );
+  }
   el.toast.classList.toggle("is-error", !!isError);
   el.toast.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    el.toast.hidden = true;
-  }, 4000);
+  toastTimer = setTimeout(
+    () => {
+      el.toast.hidden = true;
+    },
+    action ? UNDO_MS : 4000
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -348,6 +415,64 @@ function sectionLabel(section) {
 
 function sectionsBySlug(doc) {
   return new Map(doc.sections.map((s) => [s.slug, s]));
+}
+
+// --- comment scopes (quote, section, subtree, range, spec) ---------------------------
+
+/** A whole-spec comment. Older servers send no scope: none of their comments are. */
+function isSpecScope(note) {
+  return note.scope === "spec";
+}
+
+/** Orphaned: a section the comment is anchored to (either end of a range) left the spec. */
+function isOrphaned(note) {
+  if (note.orphaned != null) return !!note.orphaned;
+  return note.section == null && !isSpecScope(note);
+}
+
+/** "§2.1" when the section is numbered, else its heading. */
+function sectionRef(section) {
+  if (!section) return "?";
+  if (section.number) return "§" + section.number;
+  return sectionLabel(section);
+}
+
+/** The card label of a thread's scope: §2.1 Rotation, §2 Tokens and below, §2.1 → §4, Whole spec. */
+function scopeLabel(root, bySlug) {
+  if (isSpecScope(root)) return "Whole spec";
+  const sec = bySlug.get(root.section);
+  if (!sec) return "@" + (root.anchor || "?") + " · orphaned";
+  switch (root.scope) {
+    case "subtree":
+      return sectionLabel(sec) + " and below";
+    case "range": {
+      const end = bySlug.get(root.span);
+      return sectionRef(sec) + " → " + (end ? sectionRef(end) : "@" + (root.span_anchor || "?") + " (orphaned)");
+    }
+    default:
+      return sectionLabel(sec);
+  }
+}
+
+/** Slugs of the sections a comment covers, in document order (empty for quote and spec). */
+function coveredSlugs(root, doc) {
+  const secs = doc.sections;
+  const at = secs.findIndex((s) => s.slug === root.section);
+  if (at < 0) return [];
+  if (root.scope === "section") return [root.section];
+  if (root.scope === "subtree") {
+    const depths = depthMap(doc);
+    const d = depths.get(root.section) || 0;
+    const out = [root.section];
+    for (let i = at + 1; i < secs.length && (depths.get(secs[i].slug) || 0) > d; i++) out.push(secs[i].slug);
+    return out;
+  }
+  if (root.scope === "range") {
+    const end = secs.findIndex((s) => s.slug === root.span);
+    if (end < at) return [root.section];
+    return secs.slice(at, end + 1).map((s) => s.slug);
+  }
+  return [];
 }
 
 /**
@@ -416,11 +541,19 @@ function renderHeader(doc) {
   }
   document.title = title + " — agtrack review";
   el.specRef.textContent = spec.ref;
-  el.specRev.textContent = `rev ${spec.revision} • ${spec.release_mode}`;
+  // uncommitted / storage / status come from newer servers; absent means file, committed, live.
+  const uncommitted = spec.uncommitted === true || (doc.head && doc.head.uncommitted === true);
+  el.specRev.textContent = `rev ${spec.revision}${uncommitted ? " (uncommitted)" : ""} • ${spec.release_mode}`;
   el.specRev.title =
-    spec.release_mode === "manual"
+    (uncommitted ? "This revision was imported from a file with uncommitted changes.\n" : "") +
+    (spec.release_mode === "manual"
       ? "Manual release: comments reach the agent when you press Send to agent"
-      : "Auto release: comments reach the agent as you post them";
+      : "Auto release: comments reach the agent as you post them");
+  if (el.specStorage) {
+    el.specStorage.hidden = spec.storage !== "stored";
+    el.specStorage.title = "This spec has no file: its text lives only in agtrack";
+  }
+  renderRetiredBanner(doc);
 
   const ap = el.specApproval;
   ap.textContent = "";
@@ -453,6 +586,28 @@ function renderHeader(doc) {
   }
 
   renderPresence(doc);
+}
+
+/** A superseded or archived spec says so above the document, linking its successor. */
+function renderRetiredBanner(doc) {
+  const b = el.retiredBanner;
+  if (!b) return;
+  const spec = doc.spec;
+  const retired = spec.status === "superseded" || spec.status === "archived";
+  b.hidden = !retired;
+  b.textContent = "";
+  if (!retired) return;
+  b.appendChild(h("strong", null, spec.status === "superseded" ? "Superseded." : "Archived."));
+  if (spec.status === "superseded" && typeof spec.superseded_by === "string" && spec.superseded_by) {
+    // The successor is a slug (or project/slug); the link stays on this server.
+    const succ = spec.superseded_by;
+    const ref = succ.includes("/") || !session.specRef.includes("/") ? succ : session.specRef.slice(0, session.specRef.lastIndexOf("/") + 1) + succ;
+    b.appendChild(document.createTextNode(" This spec was replaced by "));
+    b.appendChild(h("a", { href: "/s/" + encodeURIComponent(ref) }, succ));
+    b.appendChild(document.createTextNode(". It is kept for reference; comments and approvals are closed."));
+  } else {
+    b.appendChild(document.createTextNode(" This spec is kept for reference; comments and approvals are closed."));
+  }
 }
 
 function renderPresence(doc) {
@@ -650,20 +805,39 @@ function renderDoc(doc) {
   if (state.view === "diff" && state.diff) {
     for (const c of state.diff.changes) if (c.change !== "removed" && c.change !== "orphaned") diffBySlug.set(c.slug, c);
   }
+  // Threads per section: those anchored there, plus open section, subtree and range threads
+  // that cover it (the gutter marks those).
   const threadsBySection = new Map();
+  const coverBySection = new Map();
+  const add = (map, slug, t) => {
+    if (!map.has(slug)) map.set(slug, []);
+    if (!map.get(slug).includes(t)) map.get(slug).push(t);
+  };
   for (const t of allThreads(doc)) {
-    if (!t.root.section) continue;
-    if (!threadsBySection.has(t.root.section)) threadsBySection.set(t.root.section, []);
-    threadsBySection.get(t.root.section).push(t);
+    if (!t.root.section || isSpecScope(t.root)) continue;
+    add(threadsBySection, t.root.section, t);
+    if (!threadOpen(t)) continue;
+    for (const slug of coveredSlugs(t.root, doc)) {
+      add(coverBySection, slug, t);
+      add(threadsBySection, slug, t);
+    }
+    if (t.root.scope === "range" && t.root.span) add(threadsBySection, t.root.span, t);
   }
 
   el.doc.textContent = "";
   for (const section of doc.sections) {
     if (section.kind === "root" && !(section.html || "").trim()) continue;
     el.doc.appendChild(
-      renderSection(section, depths.get(section.slug) || 0, threadsBySection.get(section.slug) || [], diffBySlug.get(section.slug))
+      renderSection(
+        section,
+        depths.get(section.slug) || 0,
+        threadsBySection.get(section.slug) || [],
+        diffBySlug.get(section.slug),
+        coverBySection.get(section.slug) || []
+      )
     );
   }
+  markFocusSection();
   if (state.view === "diff" && state.diff) {
     const gone = state.diff.changes.filter((c) => c.change === "removed" || c.change === "orphaned");
     if (gone.length) el.doc.appendChild(renderRemoved(gone));
@@ -672,14 +846,28 @@ function renderDoc(doc) {
   renderMermaid();
 }
 
-function renderSection(section, depth, threads, change) {
+function renderSection(section, depth, threads, change, covering) {
   const isRoot = section.kind === "root";
   const wrap = h("section", {
     class: `section depth-${Math.min(depth, 3)}` + (isRoot ? " section-root" : ""),
     id: "section-" + section.slug,
     data: { section: section.slug, level: section.level },
+    tabindex: "-1",
+    "aria-label": sectionLabel(section),
   });
   if (section.open_notes > 0) wrap.classList.add("has-open-note");
+  if (covering && covering.length) {
+    // Gutter mark: section, subtree and range comments that cover this section.
+    wrap.classList.add("scope-covered");
+    const kinds = covering.map((t) => scopeLabel(t.root, sectionsBySlug(state.doc)));
+    wrap.appendChild(
+      h("span", {
+        class: "scope-gutter" + (covering.every((t) => t.root.kind === "note") ? " tone-note" : ""),
+        "aria-hidden": "true",
+        title: `${covering.length} comment${covering.length === 1 ? "" : "s"} cover${covering.length === 1 ? "s" : ""} this section: ${kinds.join("; ")}`,
+      })
+    );
+  }
 
   if (!isRoot) {
     const level = Math.min(Math.max(depth + 2, 2), 6);
@@ -713,6 +901,19 @@ function renderSection(section, depth, threads, change) {
     }
 
     const right = h("span", { class: "section-aside" });
+    right.appendChild(
+      h(
+        "button",
+        {
+          type: "button",
+          class: "icon-btn section-comment",
+          title: "Comment on this section (c)",
+          "aria-label": "Comment on " + sectionLabel(section),
+          on: { click: () => openSectionComment(section.slug) },
+        },
+        icon("bubble")
+      )
+    );
     if (threads.length) {
       const decisions = threads.filter((t) => t.root.kind === "decision").length;
       const label =
@@ -750,7 +951,7 @@ function renderSection(section, depth, threads, change) {
   // The only innerHTML assignment for document content: server-sanitised markdown output.
   body.innerHTML = section.html || "";
   decorateBody(body);
-  applyHighlights(body, threads.filter(threadOpen));
+  applyHighlights(body, highlightsFor(section.slug, threads.filter(threadOpen)));
   wrap.appendChild(body);
 
   if (change) wrap.classList.add("diff-" + change.change);
@@ -804,11 +1005,30 @@ function wrapRange(nodes, start, end, makeMark) {
   return marks;
 }
 
-function applyHighlights(body, openThreads) {
-  const jumpsByBlock = new Map();
+/**
+ * The quote text to highlight in one section: a quote comment's whole quote; for a range,
+ * best effort, its first line in the first section and its last line in the last.
+ */
+function highlightsFor(slug, openThreads) {
+  const out = [];
   for (const t of openThreads) {
-    const quote = (t.root.quote || "").trim();
-    if (!quote || t.root.quote_ok === false) continue;
+    const r = t.root;
+    const quote = (r.quote || "").trim();
+    if (!quote || r.quote_ok === false) continue;
+    if (r.scope === "range") {
+      const lines = quote.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+      if (r.section === slug && lines.length) out.push({ t, quote: lines[0].split("…")[0].trim() });
+      if (r.span === slug && lines.length) out.push({ t, quote: lines[lines.length - 1].split("…").pop().trim() });
+    } else if (r.section === slug && (r.scope == null || r.scope === "quote")) {
+      out.push({ t, quote });
+    }
+  }
+  return out.filter((x) => x.quote);
+}
+
+function applyHighlights(body, items) {
+  const jumpsByBlock = new Map();
+  for (const { t, quote } of items) {
     const nodes = textNodesOf(body);
     const text = nodes.map((n) => n.data).join("");
     let at = text.indexOf(quote);
@@ -1196,8 +1416,10 @@ function renderNotesRail(doc) {
   const dir = state.sort === "oldest" ? 1 : -1;
   const byTime = (a, b) => dir * (threadLatest(a) < threadLatest(b) ? -1 : threadLatest(a) > threadLatest(b) ? 1 : a.root.id - b.root.id);
 
-  const inSection = threads.filter((t) => t.root.section != null && filterThread(t)).sort(byTime);
-  const orphaned = threads.filter((t) => t.root.section == null && filterThread(t)).sort(byTime);
+  // Whole-spec threads list first, then the rest in the chosen order; orphans go last.
+  const specFirst = (a, b) => (isSpecScope(b.root) ? 1 : 0) - (isSpecScope(a.root) ? 1 : 0) || byTime(a, b);
+  const inSection = threads.filter((t) => !isOrphaned(t.root) && filterThread(t)).sort(specFirst);
+  const orphaned = threads.filter((t) => isOrphaned(t.root) && filterThread(t)).sort(byTime);
 
   if (state.selectedThread != null && !threads.some((t) => t.root.id === state.selectedThread)) {
     state.selectedThread = null;
@@ -1210,25 +1432,33 @@ function renderNotesRail(doc) {
       emptyHint(threads.length ? "No notes match this filter." : "No notes yet. Select text in the document to comment.")
     );
   }
-  for (const t of inSection) el.notesList.appendChild(renderThread(t, bySlug.get(t.root.section)));
+  for (const t of inSection) el.notesList.appendChild(renderThread(t, bySlug.get(t.root.section), bySlug));
 
   el.orphanedGroup.hidden = orphaned.length === 0;
   el.orphanedList.textContent = "";
-  for (const t of orphaned) el.orphanedList.appendChild(renderThread(t, null));
+  for (const t of orphaned) el.orphanedList.appendChild(renderThread(t, null, bySlug));
   el.notesScroll.scrollTop = scrollTop;
 
   renderComposerTarget();
 }
 
-function renderThread(thread, section) {
+function renderThread(thread, section, bySlug) {
   const root = thread.root;
   const open = threadOpen(thread);
+  // A resolved thread collapses to its head; "Show" (or replying to it) expands it.
+  const collapsed = !open && !state.expanded.has(root.id);
   const badge = kindBadge(root);
   const card = h("article", {
-    class: "card note-card" + (open ? "" : " is-resolved") + (state.selectedThread === root.id ? " is-selected" : ""),
+    class:
+      "card note-card" +
+      (open ? "" : " is-resolved") +
+      (collapsed ? " is-collapsed" : "") +
+      (isSpecScope(root) ? " is-spec-scope" : "") +
+      (state.selectedThread === root.id ? " is-selected" : ""),
     id: "thread-" + root.id,
-    data: { noteId: root.id },
+    data: { noteId: root.id, scope: root.scope || "" },
     tabindex: "-1",
+    "aria-label": `${root.kind} by ${root.actor}`,
   });
   card.addEventListener("click", (ev) => {
     if (ev.target.closest("button, a, textarea, input, select, form, summary")) return;
@@ -1246,54 +1476,129 @@ function renderThread(thread, section) {
       h("time", { class: "time", datetime: root.created_at, title: root.created_at }, formatTime(root.created_at))
     )
   );
-  if (section) {
+  if (section && !isSpecScope(root)) {
     head.appendChild(
       h("button", { type: "button", class: "jump-btn", text: "Jump", title: "Jump to " + sectionLabel(section), on: { click: () => jumpToSection(section.slug, root.id) } })
     );
   }
   card.appendChild(head);
+  // The scope label is built from untrusted headings: text only.
   card.appendChild(
-    h("div", { class: "card-section mono" }, section ? sectionLabel(section) : "@" + (root.anchor || "?") + " · orphaned")
+    h(
+      "div",
+      { class: "card-section mono" + (isSpecScope(root) ? " is-spec" : "") },
+      (root.scope === "subtree" || root.scope === "range") && !isOrphaned(root) ? h("span", { class: "scope-tag" }, root.scope) : null,
+      scopeLabel(root, bySlug || sectionsBySlug(state.doc))
+    )
   );
 
-  if (root.quote) {
-    if (root.quote_ok === false) {
-      card.appendChild(
-        h("blockquote", { class: "quote is-missing" }, h("s", null, `“${root.quote}”`), h("div", { class: "quote-note" }, "— no longer present"))
-      );
-    } else {
-      card.appendChild(h("blockquote", { class: "quote" }, `“${root.quote}”`));
+  if (collapsed) {
+    card.appendChild(h("p", { class: "note-body is-clamped" }, root.body));
+  } else {
+    if (root.quote) {
+      if (root.quote_ok === false) {
+        card.appendChild(
+          h("blockquote", { class: "quote is-missing" }, h("s", null, `“${root.quote}”`), h("div", { class: "quote-note" }, "— no longer present"))
+        );
+      } else {
+        card.appendChild(h("blockquote", { class: "quote" }, `“${root.quote}”`));
+      }
     }
+    card.appendChild(h("p", { class: "note-body" }, root.body));
+    if (root.resolved_at) card.appendChild(resolvedLine(root));
+
+    if (thread.replies.length) {
+      const replies = h("div", { class: "replies" });
+      for (const r of thread.replies) replies.appendChild(renderReply(r));
+      card.appendChild(replies);
+    }
+
+    if (state.openReplyFor.has(root.id)) card.appendChild(renderReplyForm(root));
+    if (state.openResolveFor.has(root.id)) card.appendChild(renderResolveForm(root));
   }
-
-  card.appendChild(h("p", { class: "note-body" }, root.body));
-  if (root.resolved_at) card.appendChild(resolvedLine(root));
-
-  if (thread.replies.length) {
-    const replies = h("div", { class: "replies" });
-    for (const r of thread.replies) replies.appendChild(renderReply(r));
-    card.appendChild(replies);
-  }
-
-  if (state.openReplyFor.has(root.id)) card.appendChild(renderReplyForm(root));
-  if (state.openResolveFor.has(root.id)) card.appendChild(renderResolveForm(root));
 
   const foot = h("div", { class: "card-foot" });
-  foot.appendChild(
-    h("button", {
-      type: "button",
-      class: "link-btn muted-btn",
-      text: state.openReplyFor.has(root.id) ? "Cancel reply" : "Reply",
-      on: { click: () => toggleReplyForm(root.id) },
-    })
-  );
+  if (collapsed) {
+    foot.appendChild(
+      h("button", {
+        type: "button",
+        class: "link-btn muted-btn",
+        text: thread.replies.length ? `Show thread (${thread.replies.length + 1})` : "Show",
+        "aria-expanded": "false",
+        on: { click: () => toggleExpanded(root.id, true) },
+      })
+    );
+  } else {
+    foot.appendChild(
+      h("button", {
+        type: "button",
+        class: "link-btn muted-btn",
+        text: state.openReplyFor.has(root.id) ? "Cancel reply" : "Reply",
+        title: "Reply (r)",
+        on: { click: () => toggleReplyForm(root.id) },
+      })
+    );
+    if (!open && state.expanded.has(root.id)) {
+      foot.appendChild(h("button", { type: "button", class: "link-btn muted-btn", text: "Collapse", "aria-expanded": "true", on: { click: () => toggleExpanded(root.id, false) } }));
+    }
+  }
   if (root.resolved_at) {
     foot.appendChild(h("span", { class: "resolved-state", title: `Resolved by ${root.resolved_by} · ${formatTime(root.resolved_at)}` }, icon("check", "ic-xs"), "Resolved"));
+    foot.appendChild(h("button", { type: "button", class: "link-btn muted-btn", text: "Reopen", title: "Reopen (u)", on: { click: () => reopenNow(root.id) } }));
   } else if (!state.openResolveFor.has(root.id)) {
-    foot.appendChild(h("button", { type: "button", class: "link-btn resolve-btn", text: "Resolve", on: { click: () => toggleResolveForm(root.id, true) } }));
+    foot.appendChild(resolveControls(root));
   }
   card.appendChild(foot);
   return card;
+}
+
+/** Resolve (one step, with Undo) and its secondary "Resolve with note…". */
+function resolveControls(note) {
+  return h(
+    "span",
+    { class: "resolve-group" },
+    h("button", { type: "button", class: "link-btn resolve-btn", text: "Resolve", title: "Resolve now (e); Undo stays available for 8 seconds", on: { click: () => resolveNow(note.id) } }),
+    h("button", {
+      type: "button",
+      class: "link-btn muted-btn resolve-note-btn",
+      text: "with note…",
+      title: "Resolve with a note saying why (Shift+E)",
+      "aria-label": "Resolve with note…",
+      on: { click: () => toggleResolveForm(note.id, true) },
+    })
+  );
+}
+
+function toggleExpanded(id, on) {
+  if (on) state.expanded.add(id);
+  else state.expanded.delete(id);
+  renderNotesRail(state.doc);
+  const card = $("thread-" + id);
+  if (card) card.focus({ preventScroll: true });
+}
+
+/** Resolve in one step: no form; the toast offers Undo for 8 seconds. */
+async function resolveNow(noteId) {
+  try {
+    await postResolve(noteId, "");
+    state.openResolveFor.delete(noteId);
+    state.expanded.delete(noteId);
+    await refreshDoc();
+    showToast("Resolved.", false, { label: "Undo", run: () => reopenNow(noteId, true) });
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+/** Reopen a resolved note (the undo of resolve, or `u`). */
+async function reopenNow(noteId, undo) {
+  try {
+    await postReopen(noteId);
+    await refreshDoc();
+    showToast(undo ? "Resolve undone." : "Reopened.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
 }
 
 function resolvedLine(note) {
@@ -1317,10 +1622,7 @@ function renderReply(note) {
   );
   if (note.resolved_at) item.appendChild(resolvedLine(note));
   else if (state.openResolveFor.has(note.id)) item.appendChild(renderResolveForm(note));
-  else
-    item.appendChild(
-      h("div", { class: "reply-actions" }, h("button", { type: "button", class: "link-btn resolve-btn", text: "Resolve", on: { click: () => toggleResolveForm(note.id, true) } }))
-    );
+  else item.appendChild(h("div", { class: "reply-actions" }, resolveControls(note)));
   return item;
 }
 
@@ -1388,7 +1690,7 @@ function renderResolveForm(note) {
         state.openResolveFor.delete(note.id);
         state.drafts.delete(key);
         await refreshDoc();
-        showToast("Resolved.");
+        showToast("Resolved.", false, { label: "Undo", run: () => reopenNow(note.id, true) });
       } catch (err) {
         showToast(err.message, true);
       }
@@ -1406,8 +1708,13 @@ function submitOnEnter(ev, form) {
 
 function toggleReplyForm(noteId, force) {
   const open = force === undefined ? !state.openReplyFor.has(noteId) : force;
+  if (open) state.expanded.add(noteId); // replying to a resolved thread shows it in full
   if (open) state.openReplyFor.add(noteId);
   else state.openReplyFor.delete(noteId);
+  if (open && drawerMode() && !el.app.classList.contains("rail-open")) {
+    setTab("notes");
+    showDrawer("rail");
+  }
   renderNotesRail(state.doc);
   if (open) {
     const ta = document.querySelector(`#thread-${noteId} .inline-form textarea`);
@@ -1418,6 +1725,10 @@ function toggleReplyForm(noteId, force) {
 function toggleResolveForm(noteId, open) {
   if (open) state.openResolveFor.add(noteId);
   else state.openResolveFor.delete(noteId);
+  if (open && drawerMode() && !el.app.classList.contains("rail-open")) {
+    setTab("notes");
+    showDrawer("rail");
+  }
   renderNotesRail(state.doc);
   if (open) {
     const ta = document.querySelector(`.resolve-form textarea`);
@@ -1682,6 +1993,11 @@ function syncDrawerMode() {
   el.app.classList.toggle("drawers", on);
   void el.app.offsetWidth;
   el.app.classList.remove("drawers-switch");
+  if (!on) {
+    // Columns: the buttons say whether each one is shown.
+    el.btnOutline.setAttribute("aria-expanded", String(!el.app.classList.contains("outline-hidden")));
+    el.btnRail.setAttribute("aria-expanded", String(!el.app.classList.contains("rail-hidden")));
+  }
 }
 
 /** Open one drawer (closing the other) and move focus into it. */
@@ -1697,7 +2013,8 @@ function showDrawer(name, focusTarget) {
 }
 
 function openRail() {
-  showDrawer("rail");
+  if (drawerMode()) showDrawer("rail");
+  else setPanelHidden("rail", false);
 }
 
 /**
@@ -1728,16 +2045,17 @@ function syncScrim() {
 DRAWERS_MQ.addEventListener("change", syncDrawerMode);
 window.addEventListener("agtrack:dock", syncDrawerMode);
 syncDrawerMode();
+if (!drawerMode()) {
+  el.btnOutline.setAttribute("aria-expanded", "true");
+  el.btnRail.setAttribute("aria-expanded", "true");
+}
 
-el.btnRail.addEventListener("click", () => {
-  if (el.app.classList.contains("rail-open")) closeDrawers();
-  else openRail();
+el.btnRail.addEventListener("click", () => toggleRail());
+el.btnRailClose.addEventListener("click", () => {
+  if (drawerMode()) closeDrawers();
+  else setPanelHidden("rail", true);
 });
-el.btnRailClose.addEventListener("click", () => closeDrawers());
-el.btnOutline.addEventListener("click", () => {
-  if (el.app.classList.contains("outline-open")) closeDrawers();
-  else showDrawer("outline");
-});
+el.btnOutline.addEventListener("click", () => toggleOutline());
 el.scrim.addEventListener("click", () => closeDrawers());
 el.specRef.addEventListener("click", () => copyRef(session.specRef));
 el.specRef.addEventListener("keydown", (ev) => {
@@ -1751,7 +2069,7 @@ el.specRef.addEventListener("keydown", (ev) => {
 // Selection → floating comment button
 // ---------------------------------------------------------------------------
 
-let pendingSelection = null; // {section, quote, prefix, suffix}
+let pendingSelection = null; // {origin: "quote"|"range", section, span?, quote, prefix, suffix}
 
 function clearFab() {
   el.commentFab.hidden = true;
@@ -1762,6 +2080,7 @@ function handleSelectionChange() {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
     clearFab();
+    if (kbdSel.active && !kbdSel.applying) endKeyboardSelection(false);
     return;
   }
   const range = sel.getRangeAt(0);
@@ -1782,8 +2101,16 @@ function handleSelectionChange() {
     return;
   }
   if (startSection !== endSection) {
-    showToast("Select text within a single section.", true);
-    clearFab();
+    // A selection across headings is a range comment: anchored to its first and last section.
+    pendingSelection = {
+      origin: "range",
+      section: startSection.dataset.section,
+      span: endSection.dataset.section,
+      quote: text,
+      prefix: "",
+      suffix: "",
+    };
+    positionFab(range);
     return;
   }
 
@@ -1791,6 +2118,7 @@ function handleSelectionChange() {
   const { prefix, suffix } = contextAround(startSection, range, full);
 
   pendingSelection = {
+    origin: "quote",
     section: startSection.dataset.section,
     quote: text,
     prefix,
@@ -1807,7 +2135,7 @@ function closestSection(node) {
 
 function contextAround(sectionEl, range, fullText) {
   const body = sectionEl.querySelector(".section-body");
-  if (!body) return { prefix: "", suffix: "" };
+  if (!body || !body.contains(range.startContainer) || !body.contains(range.endContainer)) return { prefix: "", suffix: "" };
   const pre = document.createRange();
   pre.selectNodeContents(body);
   pre.setEnd(range.startContainer, range.startOffset);
@@ -1832,6 +2160,7 @@ function positionFab(range) {
   const hgt = el.commentFab.offsetHeight;
   let top = rect.top - hgt - 8;
   if (top < 64) top = rect.bottom + 8;
+  top = Math.min(Math.max(top, 64), window.innerHeight - hgt - 8);
   const left = Math.min(window.innerWidth - w - 8, Math.max(8, rect.left + rect.width / 2 - w / 2));
   el.commentFab.style.top = top + "px";
   el.commentFab.style.left = left + "px";
@@ -1853,36 +2182,298 @@ el.commentFab.addEventListener("mousedown", (ev) => ev.preventDefault()); // kee
 el.commentFab.addEventListener("click", openCommentDialogFromSelection);
 
 function openCommentDialogFromSelection() {
+  handleSelectionChange(); // the debounced handler may not have run yet (keyboard selection)
   if (!pendingSelection) return;
   const selection = pendingSelection;
+  const opener = document.activeElement;
   // With drawers, commenting opens the Notes drawer under the composer.
   if (drawerMode()) {
     setTab("notes");
     showDrawer("rail");
   }
-  openCommentDialog(selection);
+  endKeyboardSelection(true);
+  openCommentDialog(selection, opener);
+}
+
+/** Comment on one section with no quote (the section's comment button, or c with no selection). */
+function openSectionComment(slug) {
+  if (!slug) return;
+  openCommentDialog({ origin: "section", section: slug });
+}
+
+/** Comment on the whole spec (C, the sheet's button, or the palette). */
+function openSpecComment() {
+  openCommentDialog({ origin: "spec" });
 }
 
 // ---------------------------------------------------------------------------
-// Comment dialog
+// Keyboard text selection (v): the browser's own Selection, moved by word,
+// sentence or block, so assistive technology sees what is selected
 // ---------------------------------------------------------------------------
 
-let activeComment = null;
+const BLOCK_SEL = "p, li, tr, pre, blockquote, h1, h2, h3, h4, h5, h6, dd, dt, figcaption";
+const kbdSel = { active: false, applying: false, nodes: [], starts: [], text: "", anchor: 0, focus: 0, bounds: null };
 
-function openCommentDialog(selection) {
-  activeComment = selection;
-  el.commentQuote.textContent = selection.quote ? `“${selection.quote}”` : "";
+/** Text nodes of the document a keyboard selection moves over: headings and bodies only. */
+function selectableNodes() {
+  const out = [];
+  const walker = document.createTreeWalker(el.doc, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => {
+      const p = n.parentElement;
+      if (!p || !p.closest(".section-body, .section-title")) return NodeFilter.FILTER_REJECT;
+      if (p.closest("pre.mermaid-src.is-rendered, .diagram, .hl-jumps, .section-refs, button")) return NodeFilter.FILTER_REJECT;
+      // Whitespace between blocks is markup formatting, not text.
+      if (!n.data.trim() && !p.closest(BLOCK_SEL)) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) out.push(n);
+  return out;
+}
+
+function indexText() {
+  kbdSel.nodes = selectableNodes();
+  kbdSel.starts = [];
+  let pos = 0;
+  for (const n of kbdSel.nodes) {
+    kbdSel.starts.push(pos);
+    pos += n.data.length;
+  }
+  kbdSel.text = kbdSel.nodes.map((n) => n.data).join("");
+  // Boundaries: block ends, and sentence ends inside blocks.
+  const blockEnds = new Set();
+  const sentenceEnds = new Set();
+  kbdSel.nodes.forEach((n, i) => {
+    const next = kbdSel.nodes[i + 1];
+    const block = n.parentElement.closest(BLOCK_SEL) || n.parentElement;
+    if (!next || (next.parentElement.closest(BLOCK_SEL) || next.parentElement) !== block) blockEnds.add(kbdSel.starts[i] + n.data.length);
+  });
+  const re = /[.!?]+["'”’)\]]*(?=\s)/g;
+  for (let m = re.exec(kbdSel.text); m; m = re.exec(kbdSel.text)) sentenceEnds.add(m.index + m[0].length);
+  kbdSel.bounds = {
+    block: Array.from(blockEnds).sort((a, b) => a - b),
+    sentence: Array.from(new Set([...blockEnds, ...sentenceEnds])).sort((a, b) => a - b),
+  };
+}
+
+/**
+ * Maps a text offset to {node, offset}. At an edge between two nodes, the start of a
+ * selection takes the node that begins there, its end the node that ends there.
+ */
+function locate(off, atStart) {
+  const { nodes, starts } = kbdSel;
+  let lo = 0;
+  let hi = nodes.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (atStart ? starts[mid] <= off : starts[mid] < off) lo = mid;
+    else hi = mid - 1;
+  }
+  const node = nodes[lo];
+  return { node, offset: Math.min(Math.max(0, off - starts[lo]), node.data.length) };
+}
+
+function applyKeyboardSelection() {
+  const sel = window.getSelection();
+  const a = locate(kbdSel.anchor, true);
+  const f = locate(kbdSel.focus, false);
+  kbdSel.applying = true;
+  sel.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
+  kbdSel.applying = false;
+  const p = f.node.parentElement;
+  if (p) p.scrollIntoView({ block: "nearest" });
+  handleSelectionChange();
+}
+
+/** v: select the first sentence of the focused section. */
+function startKeyboardSelection() {
+  const slug = state.focusSection || state.activeSection;
+  const sectionEl = slug && $("section-" + slug);
+  if (!sectionEl) return;
+  indexText();
+  const body = sectionEl.querySelector(".section-body");
+  const first = kbdSel.nodes.findIndex((n) => body && body.contains(n) && n.data.trim());
+  if (first < 0) {
+    showToast("This section has no text to select; press c to comment on it.", true);
+    return;
+  }
+  const node = kbdSel.nodes[first];
+  let start = kbdSel.starts[first] + (node.data.length - node.data.trimStart().length);
+  kbdSel.anchor = start;
+  kbdSel.focus = nextBound("sentence", start) || start + node.data.trimStart().length;
+  kbdSel.active = true;
+  el.app.classList.add("kbd-selecting");
+  applyKeyboardSelection();
+  showToast("Selecting: → ← word, Shift+→ ← sentence, ↓ ↑ block; c or Enter to comment, Esc to cancel.");
+}
+
+function nextBound(kind, from) {
+  return kbdSel.bounds[kind].find((b) => b > from) || 0;
+}
+
+function prevBound(kind, from) {
+  const list = kbdSel.bounds[kind];
+  for (let i = list.length - 1; i >= 0; i--) if (list[i] < from) return list[i];
+  return 0;
+}
+
+function endKeyboardSelection(keepSelection) {
+  if (!kbdSel.active) return;
+  kbdSel.active = false;
+  el.app.classList.remove("kbd-selecting");
+  if (!keepSelection) {
+    window.getSelection().removeAllRanges();
+    clearFab();
+  }
+}
+
+/** Arrow keys while a keyboard selection is active; returns whether the key was used. */
+function keyboardSelectionKey(ev) {
+  const t = kbdSel.text;
+  let f = kbdSel.focus;
+  switch (ev.key) {
+    case "ArrowRight":
+      if (ev.shiftKey) f = nextBound("sentence", f) || t.length;
+      else {
+        let i = f;
+        while (i < t.length && /\s/.test(t[i])) i++;
+        while (i < t.length && !/\s/.test(t[i])) i++;
+        f = i;
+      }
+      break;
+    case "ArrowLeft":
+      if (ev.shiftKey) f = prevBound("sentence", f);
+      else {
+        let i = f;
+        while (i > 0 && /\s/.test(t[i - 1])) i--;
+        while (i > 0 && !/\s/.test(t[i - 1])) i--;
+        while (i > 0 && /\s/.test(t[i - 1])) i--;
+        f = i;
+      }
+      break;
+    case "ArrowDown":
+      f = nextBound("block", f) || t.length;
+      break;
+    case "ArrowUp":
+      f = prevBound("block", f);
+      break;
+    default:
+      return false;
+  }
+  if (f <= kbdSel.anchor) {
+    // Never shrink past the first word.
+    let i = kbdSel.anchor;
+    while (i < t.length && !/\s/.test(t[i])) i++;
+    f = i;
+  }
+  kbdSel.focus = Math.min(f, t.length);
+  applyKeyboardSelection();
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Comment dialog: scope chips (quote → section → subtree → spec, or range → spec)
+// ---------------------------------------------------------------------------
+
+let activeComment = null; // {origin, section, span, quote, prefix, suffix}
+let activeScope = null;
+
+const SCOPES_FROM = {
+  quote: ["quote", "section", "subtree", "spec"],
+  section: ["section", "subtree", "spec"],
+  range: ["range", "spec"],
+  spec: ["spec"],
+};
+
+function scopeChipLabel(scope, c) {
+  const bySlug = sectionsBySlug(state.doc);
+  const sec = bySlug.get(c.section);
+  switch (scope) {
+    case "quote":
+      return "Selected text";
+    case "section":
+      return sec ? sectionRef(sec) : "This section";
+    case "subtree":
+      return (sec ? sectionRef(sec) : "Section") + " and below";
+    case "range": {
+      const end = bySlug.get(c.span);
+      return (sec ? sectionRef(sec) : "?") + " → " + (end ? sectionRef(end) : "?");
+    }
+    default:
+      return "Whole spec";
+  }
+}
+
+function renderScopeChips() {
+  const c = activeComment;
+  el.commentScope.textContent = "";
+  for (const scope of SCOPES_FROM[c.origin] || ["spec"]) {
+    const on = scope === activeScope;
+    el.commentScope.appendChild(
+      h("button", {
+        type: "button",
+        role: "radio",
+        class: "scope-chip" + (on ? " is-active" : ""),
+        "aria-checked": String(on),
+        tabindex: on ? "0" : "-1",
+        data: { value: scope },
+        text: scopeChipLabel(scope, c),
+        on: { click: () => setCommentScope(scope) },
+      })
+    );
+  }
+  // The quote is shown only while the comment is about it.
+  const withQuote = (activeScope === "quote" || activeScope === "range") && c.quote;
+  el.commentQuote.textContent = withQuote ? `“${clipQuote(c.quote)}”` : "";
+  el.commentTitle.textContent = activeScope === "spec" ? "Comment on the whole spec" : "New comment";
+}
+
+/** The dialog shows a long range quote the way the store keeps it: head … tail. */
+function clipQuote(q) {
+  return q.length > 600 ? q.slice(0, 280) + " … " + q.slice(-280) : q;
+}
+
+function setCommentScope(scope) {
+  if (!activeComment || !(SCOPES_FROM[activeComment.origin] || []).includes(scope)) return;
+  activeScope = scope;
+  const hadFocus = el.commentScope.contains(document.activeElement);
+  renderScopeChips();
+  if (hadFocus) {
+    const chip = el.commentScope.querySelector(".scope-chip.is-active");
+    if (chip) chip.focus();
+  }
+}
+
+radioGroup(el.commentScope, setCommentScope);
+
+function openCommentDialog(target, returnTo) {
+  if (!state.doc) return;
+  activeComment = target;
+  activeScope = target.origin;
+  renderScopeChips();
   el.commentKind.value = "question";
   el.commentBody.value = "";
   el.commentError.hidden = true;
   el.commentDialog.hidden = false;
   el.commentFab.hidden = true;
+  pushModal(el.commentDialog, { onEscape: closeCommentDialog, returnTo });
   el.commentBody.focus();
 }
 
 function closeCommentDialog() {
+  if (el.commentDialog.hidden) return;
   el.commentDialog.hidden = true;
   activeComment = null;
+  popModal(el.commentDialog);
+}
+
+/** The note POST body for the chosen scope: only what that scope is anchored to. */
+function commentPayload(c, scope, kind, body) {
+  const p = { kind, body, parent_id: null, scope };
+  if (scope === "quote") Object.assign(p, { section: c.section, quote: c.quote, prefix: c.prefix, suffix: c.suffix });
+  else if (scope === "section" || scope === "subtree") p.section = c.section;
+  else if (scope === "range") Object.assign(p, { section: c.section, span: c.span, quote: c.quote });
+  return p;
 }
 
 el.commentBody.addEventListener("keydown", (ev) => {
@@ -1902,21 +2493,14 @@ el.commentForm.addEventListener("submit", async (ev) => {
     return;
   }
   const comment = activeComment;
+  const scope = activeScope;
   await busy(el.commentForm, async () => {
     try {
-      await postNote({
-        section: comment.section,
-        quote: comment.quote,
-        prefix: comment.prefix,
-        suffix: comment.suffix,
-        kind: el.commentKind.value,
-        body,
-        parent_id: null,
-      });
+      await postNote(commentPayload(comment, scope, el.commentKind.value, body));
       closeCommentDialog();
       window.getSelection().removeAllRanges();
       await refreshDoc();
-      showToast("Comment posted.");
+      showToast(scope === "spec" ? "Comment on the whole spec posted." : "Comment posted.");
     } catch (err) {
       el.commentError.textContent = err.message;
       el.commentError.hidden = false;
@@ -1964,7 +2548,7 @@ function addBuildNoteRow(value) {
 
 el.approveBuildNoteAdd.addEventListener("click", () => addBuildNoteRow(""));
 
-el.btnApprove.addEventListener("click", () => {
+function openApproveDialog() {
   el.approveNote.value = "";
   el.approveBuildNotes.textContent = "";
   el.approveError.hidden = true;
@@ -1975,11 +2559,16 @@ el.btnApprove.addEventListener("click", () => {
       `Approves revision ${spec.revision}.` + (open ? ` ${open} thread${open === 1 ? " is" : "s are"} still open.` : "");
   }
   el.approveDialog.hidden = false;
+  pushModal(el.approveDialog, { onEscape: closeApproveDialog });
   el.approveNote.focus();
-});
+}
+
+el.btnApprove.addEventListener("click", openApproveDialog);
 
 function closeApproveDialog() {
+  if (el.approveDialog.hidden) return;
   el.approveDialog.hidden = true;
+  popModal(el.approveDialog);
 }
 
 for (const btn of el.approveForm.querySelectorAll("[data-close]")) {
@@ -1987,6 +2576,12 @@ for (const btn of el.approveForm.querySelectorAll("[data-close]")) {
 }
 el.approveDialog.addEventListener("click", (ev) => {
   if (ev.target === el.approveDialog) closeApproveDialog();
+});
+el.approveForm.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
+    ev.preventDefault();
+    el.approveForm.requestSubmit();
+  }
 });
 
 el.approveForm.addEventListener("submit", async (ev) => {
@@ -2008,28 +2603,362 @@ el.approveForm.addEventListener("submit", async (ev) => {
 });
 
 // ---------------------------------------------------------------------------
-// Keyboard shortcuts
+// Download the markdown (d, the sheet's button, the palette)
 // ---------------------------------------------------------------------------
 
-function isTyping() {
-  const a = document.activeElement;
-  return !!a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.isContentEditable);
+/** The revision on screen: the diff's "to" revision in Diff View, else the head. */
+function revisionOnScreen() {
+  if (state.view === "diff" && state.diff && state.diff.to) return state.diff.to;
+  return state.doc ? state.doc.spec.revision : 0;
 }
+
+async function download() {
+  const rev = revisionOnScreen();
+  if (!rev) return;
+  try {
+    await downloadMarkdown(rev);
+    showToast(`Downloaded r${rev}.`);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+if (el.btnDownload) el.btnDownload.addEventListener("click", download);
+if (el.btnCommentSpec) el.btnCommentSpec.addEventListener("click", openSpecComment);
+
+// ---------------------------------------------------------------------------
+// Keyboard: sections (j k [ ] Home End), threads (n p), actions, help, palette
+// ---------------------------------------------------------------------------
 
 function focusTocFilter() {
   if (drawerMode()) showDrawer("outline");
+  else setPanelHidden("outline", false);
   el.tocFilter.focus();
   el.tocFilter.select();
 }
 
+/** Sections in document order, as rendered (the root only when it has text). */
+function sectionEls() {
+  return Array.from(el.doc.querySelectorAll(".section"));
+}
+
+// A section focused any way (Tab, a click, j/k) is the one j/k, v and c start from.
+el.doc.addEventListener("focusin", (ev) => {
+  const s = ev.target;
+  if (s.classList && s.classList.contains("section") && s.dataset.section !== state.focusSection) {
+    state.focusSection = s.dataset.section;
+    markFocusSection();
+  }
+});
+
+function markFocusSection() {
+  for (const s of el.doc.querySelectorAll(".section.is-kbd-focus")) s.classList.remove("is-kbd-focus");
+  if (!state.focusSection) return;
+  const s = $("section-" + state.focusSection);
+  if (s) s.classList.add("is-kbd-focus");
+}
+
+/** Move the keyboard focus ring to a section and scroll it into view. */
+function focusSection(slug) {
+  const s = $("section-" + slug);
+  if (!s) return;
+  state.focusSection = slug;
+  markFocusSection();
+  s.focus({ preventScroll: true });
+  const top = s.getBoundingClientRect().top - el.canvas.getBoundingClientRect().top + el.canvas.scrollTop - 24;
+  el.canvas.scrollTo({ top, behavior: "auto" });
+}
+
+function currentSectionIndex(list) {
+  const slug = state.focusSection || state.activeSection;
+  return list.findIndex((s) => s.dataset.section === slug);
+}
+
+function moveSection(delta) {
+  const list = sectionEls();
+  if (!list.length) return;
+  const i = currentSectionIndex(list);
+  const next = i < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.min(Math.max(i + delta, 0), list.length - 1);
+  focusSection(list[next].dataset.section);
+}
+
+function moveTopSection(delta) {
+  const list = sectionEls();
+  const tops = list.filter((s) => s.classList.contains("depth-0") && !s.classList.contains("section-root"));
+  if (!tops.length) return;
+  const i = currentSectionIndex(list);
+  const cur = i < 0 ? -1 : i;
+  let target;
+  if (delta > 0) target = tops.find((s) => list.indexOf(s) > cur) || tops[tops.length - 1];
+  else target = tops.slice().reverse().find((s) => list.indexOf(s) < cur) || tops[0];
+  focusSection(target.dataset.section);
+}
+
+/** Threads in reading order: whole-spec first, then by section, oldest first within one. */
+function threadsInOrder(includeResolved) {
+  if (!state.doc) return [];
+  const order = new Map(state.doc.sections.map((s, i) => [s.slug, i]));
+  const pos = (t) => (isSpecScope(t.root) ? -1 : order.has(t.root.section) ? order.get(t.root.section) : 1e6);
+  return allThreads(state.doc)
+    .filter((t) => includeResolved || threadOpen(t))
+    .sort((a, b) => pos(a) - pos(b) || a.root.id - b.root.id);
+}
+
+function moveThread(delta, includeResolved) {
+  const list = threadsInOrder(includeResolved);
+  if (!list.length) {
+    showToast(includeResolved ? "No threads." : "No open threads.");
+    return;
+  }
+  const i = list.findIndex((t) => t.root.id === state.selectedThread);
+  const next = list[i < 0 ? (delta > 0 ? 0 : list.length - 1) : (i + delta + list.length) % list.length];
+  if (state.filter !== "all" && !filterThread(next)) setFilter("all");
+  selectThread(next.root.id);
+  // Scroll its quote (or section) into view, and its card within the rail.
+  const mark = el.doc.querySelector(`mark.hl[data-note-id="${next.root.id}"]`);
+  const target = mark || (next.root.section && $("section-" + next.root.section));
+  if (target) target.scrollIntoView({ block: "center" });
+  if (next.root.section) {
+    state.focusSection = next.root.section;
+    markFocusSection();
+  }
+  const card = $("thread-" + next.root.id);
+  if (card) {
+    card.scrollIntoView({ block: "nearest" });
+    card.classList.remove("is-flash");
+    void card.offsetWidth;
+    card.classList.add("is-flash");
+  }
+}
+
+function selectedThread() {
+  if (state.selectedThread == null || !state.doc) return null;
+  return allThreads(state.doc).find((t) => t.root.id === state.selectedThread) || null;
+}
+
+function needThread() {
+  const t = selectedThread();
+  if (!t) showToast("Select a thread first (n / p).", true);
+  return t;
+}
+
+function release() {
+  if (el.btnSend.hidden || el.btnSend.disabled) {
+    showToast("Nothing to send: no held comments.");
+    return;
+  }
+  el.btnSend.click();
+}
+
+// Outline and threads rail: drawers below 1280px, collapsible columns above.
+function setPanelHidden(name, hidden) {
+  el.app.classList.toggle(name + "-hidden", hidden);
+  (name === "outline" ? el.btnOutline : el.btnRail).setAttribute("aria-expanded", String(!hidden));
+}
+
+function toggleOutline() {
+  if (drawerMode()) {
+    if (el.app.classList.contains("outline-open")) closeDrawers();
+    else showDrawer("outline");
+  } else setPanelHidden("outline", !el.app.classList.contains("outline-hidden"));
+}
+
+function toggleRail() {
+  if (drawerMode()) {
+    if (el.app.classList.contains("rail-open")) closeDrawers();
+    else openRail();
+  } else setPanelHidden("rail", !el.app.classList.contains("rail-hidden"));
+}
+
+const help = createHelp({
+  groups: [
+    {
+      title: "Reading",
+      keys: [
+        [["j"], "next section"],
+        [["k"], "previous section"],
+        [["]"], "next top-level section"],
+        [["["], "previous top-level section"],
+        [["Home"], "first section"],
+        [["End"], "last section"],
+        [["/"], "filter the outline"],
+        [["o"], "show or hide the outline"],
+        [["t"], "show or hide the threads"],
+      ],
+    },
+    {
+      title: "Threads",
+      keys: [
+        [["n"], "next open thread"],
+        [["p"], "previous open thread"],
+        [["Shift", "N"], "next thread, resolved included"],
+        [["Shift", "P"], "previous thread, resolved included"],
+        [["r"], "reply to the selected thread"],
+        [["e"], "resolve the selected thread (Undo for 8 s)"],
+        [["Shift", "E"], "resolve with a note"],
+        [["u"], "reopen the selected thread"],
+      ],
+    },
+    {
+      title: "Commenting",
+      keys: [
+        [["v"], "select text in the focused section"],
+        [["→", "←"], "while selecting: a word more / less"],
+        [["Shift", "→ ←"], "while selecting: a sentence"],
+        [["↓", "↑"], "while selecting: a block"],
+        [["c"], "comment on the selection, else the section"],
+        [["Shift", "C"], "comment on the whole spec"],
+        [[MOD, "Enter"], "send a comment or approval"],
+      ],
+    },
+    {
+      title: "Review",
+      keys: [
+        [["a"], "approve this revision"],
+        [["s"], "send held comments to the agent"],
+        [["d"], "download the markdown"],
+        [[MOD, "K"], "command palette"],
+        [["?"], "this help"],
+        [["Esc"], "close the dialog, drawer or selection"],
+      ],
+    },
+  ],
+});
+
+const palette = createPalette({
+  placeholder: "Search sections, threads and commands…",
+  load: () => paletteEntries(),
+  onError: (err) => showToast(err.message || String(err), true),
+});
+
+/** What the palette offers right now: commands, then this spec's sections and threads. */
+function paletteEntries() {
+  const out = [];
+  const cmd = (id, label, key, run, detail) => out.push({ id: "cmd:" + id, kind: "command", group: "command", label, key, run, detail });
+  const t = selectedThread();
+  if (t && threadOpen(t)) {
+    cmd("resolve", "Resolve thread", "e", () => resolveNow(t.root.id), `${t.root.kind} by ${t.root.actor}`);
+    cmd("resolve-note", "Resolve thread with note…", "Shift+E", () => toggleResolveForm(t.root.id, true));
+  }
+  if (t && !threadOpen(t)) cmd("reopen", "Reopen thread", "u", () => reopenNow(t.root.id), `${t.root.kind} by ${t.root.actor}`);
+  if (t) cmd("reply", "Reply to thread", "r", () => toggleReplyForm(t.root.id, true));
+  cmd("approve", "Approve revision", "a", openApproveDialog, state.doc ? "r" + state.doc.spec.revision : "");
+  if (!el.btnSend.hidden && !el.btnSend.disabled) cmd("release", "Send held comments to the agent", "s", release);
+  cmd("download", "Download markdown", "d", download, "r" + revisionOnScreen());
+  cmd("comment-spec", "Comment on whole spec", "Shift+C", openSpecComment);
+  const slug = state.focusSection || state.activeSection;
+  if (slug) cmd("comment-section", "Comment on this section", "c", () => openSectionComment(slug));
+  cmd("next-thread", "Next open thread", "n", () => moveThread(1, false));
+  cmd("toggle-outline", "Toggle outline", "o", toggleOutline);
+  cmd("toggle-threads", "Toggle threads", "t", toggleRail);
+  cmd("filter-outline", "Filter the outline", "/", focusTocFilter);
+  cmd("view-doc", "Document view", null, () => setView("document"));
+  cmd("view-diff", "Diff view", null, () => setView("diff"));
+  cmd("comfort", "Toggle comfort layout", null, () => setComfort(!document.documentElement.classList.contains("comfort")));
+  cmd("help", "Show keyboard help", "?", () => help.open());
+  if (state.doc && state.doc.serve) cmd("back", "Back to agtrack", null, () => (location.href = $("back-link").href));
+  if (!state.doc) return out;
+  for (const s of state.doc.sections) {
+    if (s.kind === "root" && !(s.html || "").trim()) continue;
+    out.push({
+      id: "sec:" + s.slug,
+      kind: "section",
+      group: "doc",
+      label: sectionLabel(s),
+      detail: "#" + s.slug,
+      match: s.slug,
+      run: () => {
+        closeDrawersToDoc();
+        focusSection(s.slug);
+      },
+    });
+  }
+  const bySlug = sectionsBySlug(state.doc);
+  for (const th of threadsInOrder(true)) {
+    const r = th.root;
+    out.push({
+      id: "thr:" + r.id,
+      kind: "thread",
+      group: "doc",
+      label: String(r.body || "").split("\n")[0].slice(0, 140),
+      detail: `${r.kind} by ${r.actor} · ${scopeLabel(r, bySlug)}${threadOpen(th) ? "" : " · resolved"}`,
+      run: () => focusThread(r.id),
+    });
+  }
+  return out;
+}
+
+if (el.btnPalette) {
+  el.btnPalette.addEventListener("click", () => palette.open());
+  const k = el.btnPalette.querySelector("kbd");
+  if (k) k.textContent = MOD + " K";
+  el.btnPalette.title = `Command palette (${MOD}+K)`;
+}
+if (el.btnHelp) el.btnHelp.addEventListener("click", () => help.open());
+
+// Single-key shortcuts: ignored while typing, while a dialog is open, and when switched off.
+const SINGLE_KEYS = {
+  j: () => moveSection(1),
+  k: () => moveSection(-1),
+  "]": () => moveTopSection(1),
+  "[": () => moveTopSection(-1),
+  Home: () => {
+    const l = sectionEls();
+    if (l.length) focusSection(l[0].dataset.section);
+  },
+  End: () => {
+    const l = sectionEls();
+    if (l.length) focusSection(l[l.length - 1].dataset.section);
+  },
+  n: () => moveThread(1, false),
+  p: () => moveThread(-1, false),
+  N: () => moveThread(1, true),
+  P: () => moveThread(-1, true),
+  v: () => startKeyboardSelection(),
+  c: () => {
+    handleSelectionChange(); // settle a selection the debounced handler has not seen yet
+    if (pendingSelection) openCommentDialogFromSelection();
+    else openSectionComment(state.focusSection || state.activeSection);
+  },
+  C: () => openSpecComment(),
+  r: () => {
+    const t = needThread();
+    if (t) toggleReplyForm(t.root.id, true);
+  },
+  e: () => {
+    const t = needThread();
+    if (t && threadOpen(t)) resolveNow(t.root.id);
+    else if (t) showToast("This thread is already resolved; u reopens it.");
+  },
+  E: () => {
+    const t = needThread();
+    if (t && threadOpen(t)) toggleResolveForm(t.root.id, true);
+  },
+  u: () => {
+    const t = needThread();
+    if (t && t.root.resolved_at) reopenNow(t.root.id);
+    else if (t) showToast("This thread is open.");
+  },
+  a: () => openApproveDialog(),
+  s: () => release(),
+  d: () => download(),
+  o: () => toggleOutline(),
+  t: () => toggleRail(),
+  "/": () => focusTocFilter(),
+  "?": () => help.open(),
+};
+
 document.addEventListener("keydown", (ev) => {
+  // Modifier shortcuts stay on even when single keys are switched off.
+  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && (ev.key === "k" || ev.key === "K")) {
+    ev.preventDefault();
+    palette.toggle();
+    return;
+  }
+  if (modalOpen()) return; // the topmost dialog owns its keys (kbd.js handles Esc and Tab)
   if (ev.key === "Escape") {
-    if (!el.commentDialog.hidden) {
-      closeCommentDialog();
-      return;
-    }
-    if (!el.approveDialog.hidden) {
-      closeApproveDialog();
+    if (kbdSel.active) {
+      endKeyboardSelection(false);
       return;
     }
     if (el.app.classList.contains("rail-open") || el.app.classList.contains("outline-open")) {
@@ -2040,24 +2969,26 @@ document.addEventListener("keydown", (ev) => {
     window.getSelection().removeAllRanges();
     return;
   }
-  if ((ev.metaKey || ev.ctrlKey) && (ev.key === "k" || ev.key === "K")) {
-    ev.preventDefault();
-    focusTocFilter();
-    return;
-  }
   if (isTyping() || ev.metaKey || ev.ctrlKey || ev.altKey) return;
-  if (!el.commentDialog.hidden || !el.approveDialog.hidden) return;
-  if (ev.key === "/") {
-    ev.preventDefault();
-    focusTocFilter();
-    return;
-  }
-  if (ev.key === "c" || ev.key === "C") {
-    if (pendingSelection) {
+  if (kbdSel.active) {
+    if (keyboardSelectionKey(ev)) {
+      ev.preventDefault();
+      return;
+    }
+    if (ev.key === "Enter") {
       ev.preventDefault();
       openCommentDialogFromSelection();
+      return;
     }
   }
+  if (!singleKeysOn()) return;
+  // Enter on a focused section (j/k) is not a shortcut; only the keys above are.
+  const run = SINGLE_KEYS[ev.key];
+  if (!run) return;
+  // Home/End inside a scrolled list (the outline, the rail) keep their native meaning.
+  if ((ev.key === "Home" || ev.key === "End") && document.activeElement && (el.outline.contains(document.activeElement) || el.rail.contains(document.activeElement))) return;
+  ev.preventDefault();
+  run();
 });
 
 // ---------------------------------------------------------------------------
@@ -2066,6 +2997,9 @@ document.addEventListener("keydown", (ev) => {
 
 async function refreshDoc() {
   const scrollTop = el.canvas.scrollTop;
+  // A re-render replaces sections and cards: keyboard focus on one moves to its replacement.
+  const a = document.activeElement;
+  const focusId = a && a.id && (a.classList.contains("section") || a.classList.contains("note-card")) ? a.id : null;
   try {
     const doc = await fetchDoc();
     state.doc = doc;
@@ -2077,6 +3011,8 @@ async function refreshDoc() {
     renderBuildNotes(doc);
     el.canvas.scrollTop = scrollTop;
     trackActiveSection();
+    const now = document.activeElement;
+    if (focusId && (!now || now === document.body) && $(focusId)) $(focusId).focus({ preventScroll: true });
   } catch (err) {
     showToast(err.message, true);
   }

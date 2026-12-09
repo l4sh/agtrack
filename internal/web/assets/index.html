@@ -6,6 +6,7 @@
 <title>agtrack — spec review</title>
 <link rel="stylesheet" href="/assets/base.css">
 <link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="/assets/kbd.css">
 </head>
 <body>
 <div id="app" class="app" aria-busy="true">
@@ -13,13 +14,14 @@
   <header class="topbar" id="header">
     <div class="topbar-left">
       <a id="back-link" class="chip" href="/" title="Back to agtrack serve" hidden>← agtrack</a>
-      <button id="btn-outline" type="button" class="icon-btn only-drawers" aria-label="Show outline" title="Outline" aria-controls="outline" aria-expanded="false">
+      <button id="btn-outline" type="button" class="icon-btn" aria-label="Outline" title="Show or hide the outline (o)" aria-controls="outline" aria-expanded="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
       </button>
       <svg class="doc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg>
       <h1 id="spec-title" class="spec-title">Loading…</h1>
       <span id="spec-ref" class="chip chip-mono hide-sm" title="Copy spec reference" role="button" tabindex="0"></span>
       <span id="spec-rev" class="chip chip-amber"></span>
+      <span id="spec-storage" class="chip hide-sm" hidden>stored in agtrack</span>
       <span id="spec-approval" class="chip"></span>
     </div>
 
@@ -40,16 +42,24 @@
 
     <div class="topbar-right">
       <div id="presence" class="presence hide-sm" aria-label="Participants"></div>
-      <button id="btn-send" type="button" class="btn" hidden>
+      <button id="btn-palette" type="button" class="btn btn-quiet" title="Command palette (Ctrl+K)" aria-label="Command palette">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.3-4.3M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14z"/></svg>
+        <span class="label">Search</span>
+        <kbd class="hide-sm">Ctrl K</kbd>
+      </button>
+      <button id="btn-help" type="button" class="icon-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg>
+      </button>
+      <button id="btn-send" type="button" class="btn" title="Send held comments to the agent (s)" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true" class="ic-indigo"><path d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
         <span class="label">Send to agent</span>
         <span id="btn-send-count" class="count-pill">0</span>
       </button>
-      <button id="btn-approve" type="button" class="btn btn-primary">
+      <button id="btn-approve" type="button" class="btn btn-primary" title="Approve this revision (a)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
         <span class="label">Approve / Ready to build</span>
       </button>
-      <button id="btn-rail" type="button" class="icon-btn only-drawers" aria-label="Show notes" title="Notes" aria-controls="rail" aria-expanded="false">
+      <button id="btn-rail" type="button" class="icon-btn" aria-label="Threads" title="Show or hide the threads (t)" aria-controls="rail" aria-expanded="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></svg>
         <span id="btn-rail-count" class="count-pill"></span>
       </button>
@@ -77,7 +87,7 @@
       <div class="outline-foot">
         <span class="kbd-hint"><kbd>c</kbd> comment</span>
         <span class="kbd-hint"><kbd>/</kbd> jump</span>
-        <span class="kbd-hint"><kbd>Esc</kbd> close</span>
+        <span class="kbd-hint"><kbd>?</kbd> keys</span>
       </div>
     </aside>
 
@@ -86,7 +96,18 @@
         <header class="sheet-head">
           <div class="sheet-eyebrow" id="sheet-eyebrow"></div>
           <h1 class="sheet-title" id="sheet-title"></h1>
+          <div class="sheet-actions">
+            <button id="btn-comment-spec" type="button" class="link-btn" title="Comment on the whole spec (Shift+C)">
+              <svg viewBox="0 0 24 24" aria-hidden="true" class="ic-xs"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></svg>
+              Comment on whole spec
+            </button>
+            <button id="btn-download" type="button" class="link-btn" title="Download this revision as markdown (d)">
+              <svg viewBox="0 0 24 24" aria-hidden="true" class="ic-xs"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              Download .md
+            </button>
+          </div>
         </header>
+        <div id="retired-banner" class="retired-banner" role="status" hidden></div>
         <div id="diff-banner" class="diff-banner" hidden></div>
         <div id="doc" class="doc">
           <p class="doc-loading">Loading spec…</p>
@@ -178,8 +199,12 @@
   </button>
 
   <div id="comment-dialog" class="dialog-backdrop" hidden>
-    <form id="comment-form" class="dialog" novalidate>
-      <h2>New comment</h2>
+    <form id="comment-form" class="dialog" role="dialog" aria-modal="true" aria-labelledby="comment-title" novalidate>
+      <h2 id="comment-title">New comment</h2>
+      <div class="field">
+        <span id="comment-scope-label">About</span>
+        <div id="comment-scope" class="scope-chips" role="radiogroup" aria-labelledby="comment-scope-label"></div>
+      </div>
       <p class="dialog-quote" id="comment-quote"></p>
       <label class="field">
         <span>Kind</span>
@@ -198,14 +223,14 @@
       <p class="dialog-error" id="comment-error" hidden></p>
       <div class="dialog-actions">
         <button type="button" class="btn" data-close>Cancel</button>
-        <button type="submit" class="btn btn-primary">Post</button>
+        <button type="submit" class="btn btn-primary" title="Post (Ctrl+Enter)">Post</button>
       </div>
     </form>
   </div>
 
   <div id="approve-dialog" class="dialog-backdrop" hidden>
-    <form id="approve-form" class="dialog" novalidate>
-      <h2>Approve / ready to build</h2>
+    <form id="approve-form" class="dialog" role="dialog" aria-modal="true" aria-labelledby="approve-title" novalidate>
+      <h2 id="approve-title">Approve / ready to build</h2>
       <p class="dialog-sub" id="approve-sub"></p>
       <label class="field">
         <span>Approval note</span>
@@ -219,7 +244,7 @@
       <p class="dialog-error" id="approve-error" hidden></p>
       <div class="dialog-actions">
         <button type="button" class="btn" data-close>Cancel</button>
-        <button type="submit" class="btn btn-primary">Approve</button>
+        <button type="submit" class="btn btn-primary" title="Approve (Ctrl+Enter)">Approve</button>
       </div>
     </form>
   </div>
