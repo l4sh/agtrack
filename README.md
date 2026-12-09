@@ -134,10 +134,17 @@ agtrack task done 12                                    # releases the claim
   `CODEX_SESSION_ID` / `CODEX_THREAD_ID`; `--session` overrides). `resume` and `next` prefer
   this actor's claim from this session; `watch --session-not self` ignores your own session.
 
-- **Pins are per actor.** `project use` pins for the current `AGTRACK_ACTOR` only; `ctx use`
-  drops a project pin that lies in another context; an unqualified write with no
-  resolvable project fails instead of guessing. `-p .` resolves the project linked to the
-  cwd's git remote.
+- **The repo you stand in wins.** A command given no `-p` uses the project linked to the
+  cwd's git remote; only outside a linked repo does it fall back to a pin. `project use`
+  pins for the current `AGTRACK_ACTOR` and session (`--sticky`: every session of that
+  actor; the human, with no actor, keeps one global pin). Agent pins expire after
+  `config pin.ttl` (default `12h`, `0` never). A pin that disagrees with the repo, an expired
+  pin and a pinned write from a repo no project links (`config project.unlinked_repo
+  warn|refuse`) each print one line on stderr, and a create that fell back to an agent pin
+  says where it filed. `resume` and `info` report `project_source`. `ctx use` drops a
+  project pin that lies in another context; an unqualified write with no resolvable
+  project fails instead of guessing. `-p .` resolves the project linked to the cwd's git
+  remote.
 - **Moving things.** `task set 12 --move home/infra` moves a task to any project, in any
   context. `project set work/app --move home` re-homes a project, with its subprojects, tasks,
   specs, repo links, rules and lessons; `--move home/infra` makes it a subproject of `infra`
@@ -156,11 +163,25 @@ agtrack task done 12                                    # releases the claim
 - **Diagnostics**: `doctor [-p REF] [--strict]` is a read-only health check (stale tasks and
   claims, unacked handoffs, actor drift, done tasks with a branch and no PR, stale lessons,
   proposed rules); every finding carries a `suggested` command, `--strict` exits 4 on findings.
+  `doctor --fix [--kind K,...] [--by self|ACTOR]` lists the suggested commands of the fixable
+  findings (`finished_parent_open`, your own `unacked_handoff`, `stale_claim`) and `--yes`
+  runs them; it never resolves a note. A task delivered without a PR on purpose is not
+  reported as `missing_pr` when it has `merged:SHA` evidence, a `pr none 12 --reason TEXT`
+  record, or a commit artifact already on a base branch of its recorded worktree.
   `info --usage [--since 30d]` counts events per actor and per command family, and events with
   no actor.
 - **Acknowledge handoffs**: `note ack 7` takes on a handoff, blocker or question (resolving
   stays separate); `notes --unacked` lists the ones nobody took. `task note 12 --kind
-  handoff --close 12.3 "..."` hands off and finishes the step in one transaction.
+  handoff --close 12.3 "..."` hands off and finishes the step in one transaction. A new
+  handoff resolves the same actor's earlier unresolved handoffs on the task (`superseded by
+  note N`); claiming or starting a task in a later session acks the actor's own handoffs;
+  `task done` resolves the task's handoffs written by agents (`task closed`) and names on
+  stderr the notes it leaves open (a human's handoffs, blockers, questions).
+- **Relayed statements**: `--said-by NAME --quote "exact words"` on `task note`, `log add`
+  and `note reply` records what a human said in chat; it shows as `NAME (relayed by
+  ACTOR): "…"` and is stored as `said_by`/`said_quote` on the note and `said_by` on the event.
+- **Several tasks at once**: `task note 12,13,14 "…"` and `log add -t 12 -t 13 "…"` (or
+  `-t 12,13`) write one entry per task in one transaction.
 - **Dependencies** (`task block 14 --on 12`) keep blocked tasks out of `next`; `task ls
   --ready` lists the doable ones. Blocked-ness is not a status.
 - **Typed notes**: `--kind note|decision|handoff|blocker|question`. Only handoffs, blockers
@@ -171,7 +192,9 @@ agtrack task done 12                                    # releases the claim
   slug; an unregistered actor warns (`config set actor.strict true` makes it fail), and
   `config set actor.required true` fails writes with no actor. `config set rules.approvers a,b`
   (default `human`) names who may approve rules. Settings: `config get` lists them.
-- **Artifacts**: `task artifact 12 branch feat/x`, `... file auth/tokens.py --label "..."`.
+- **Artifacts**: `task artifact 12 branch feat/x`, `... file auth/tokens.py --label "..."`, or
+  the flag form `task artifact 12 --branch feat/x --commit abc123 --pr URL` (repeatable).
+  `task ls --spec auth[#section]` lists the tasks linked to a spec or a section.
   Inside a git checkout, `task start`, `task claim`, `sub start` (when it pulls the task into
   progress) and `next --claim` record the `branch` and `worktree` artifacts if the task has none
   for this checkout, and warn when the branch is a base branch (`main`, `master`, `develop`,
@@ -336,6 +359,12 @@ is one object on **stderr**:
 $ agtrack -f json task show 999
 {"error":"not_found","code":3,"message":"no such task: 999","entity":"task","ref":"999"}
 ```
+
+A usage error (exit 2) ends with a suggestion when one is close: `agtrack: hint: did you
+mean `+"`agtrack task note`"+`?` (a `"hint"` key under `-f json`). Some forms agents often guess
+are accepted as aliases: `note add 12 "…"` and `note add -t 12 "…"` are `task note`
+(`note add auth#tokens "…"` is `spec note`), `describe "spec add"` is `describe spec add`.
+Every `agtrack …` command shown in this README and in the skill is parsed by a test.
 
 ## Exit codes
 
