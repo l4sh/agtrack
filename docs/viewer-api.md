@@ -202,6 +202,14 @@ Request — created from a browser selection:
 `kind` ∈ `note|question|decision|blocker|build-note`. `quote`, `prefix`, `suffix`,
 `parent_id` optional. A reply (`parent_id` set) inherits its parent's section.
 
+`scope` ∈ `quote|section|subtree|range|spec` (optional) and `span` (the path slug of a
+range's last section) widen what a comment covers. When `scope` is absent it is inferred:
+`range` when `span` is set, `spec` when `section` is empty, `quote` when `quote` is set,
+else `section`. A quote on a `section`, `subtree` or `spec` comment, a range that runs
+backwards and a range of one section are `400`. A range pins both ends, and its quote is
+capped at 4 KiB (first and last 2 KiB joined by `…`). The note object carries `scope`, `span`,
+`span_anchor` and `orphaned` (a range is orphaned when either end is).
+
 Response `201`:
 
 ```json
@@ -215,6 +223,11 @@ Response `201`:
 
 Request `{"note": "optional rationale"}` → `200 {"note": {…}}`.
 Resolving an already-resolved note is a no-op returning the note.
+
+## POST /api/spec/{spec}/note/{id}/reopen
+
+Request `{}` → `200 {"note": {…}}`. Reopens the note and the replies its resolve cascaded
+to (the viewer's Undo). Same authentication and `application/json` rule as every POST.
 
 ## POST /api/spec/{spec}/release
 

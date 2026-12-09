@@ -1,3 +1,37 @@
+Unreleased — schema v5
+
+- **Upgrade all agents at once.** The first binary of this release that opens the shared
+  database migrates it to schema v5, and from then on older binaries refuse it ("schema
+  version 5 is newer than this agtrack"). Replace the `agtrack` on `PATH` and run `agtrack
+  skill install` in the same minute. The migration writes `<db>.v4.bak` first; that copy is
+  the way back.
+- **Project resolution:** the cwd repo's project wins over any pin. Pins are per session
+  (`project use --sticky` for every session of the actor) and agent pins expire (`config
+  pin.ttl`, default 12h). A disagreeing or expired pin, a pinned write from an unlinked repo
+  (`config project.unlinked_repo warn|refuse`), and a create that fell back to a pin each say
+  so on stderr. `resume` and `info` report `project_source`.
+- **Specs without a commit:** `spec add`/`sync` import the working copy, and the revision is
+  marked uncommitted (`config spec.require_commit true` restores the old rule). New: stored
+  specs (`spec add --stored`, `spec sync --from`), `spec export`, `spec mv`, `spec relocate`,
+  `spec retire`/`unretire`, branch-tagged revisions, `spec link SPEC@N#section`, and doctor's
+  `spec_missing_file`.
+- **Review viewer:**
+  - comments scoped to a section, a subtree, a range across sections or the whole spec (also
+    `spec note`);
+  - one-click resolve with Undo;
+  - Download .md;
+  - full keyboard navigation and a command palette (`Ctrl/Cmd+K`) in both viewers;
+  - new `POST /api/spec/{spec}/note/{id}/reopen` and `GET /api/spec/{spec}/markdown`.
+- **Notes:** `--said-by NAME --quote "…"` relays what a human said in chat; `spec approve
+  --said-by` records a relayed approval. A new handoff supersedes the same actor's earlier
+  ones; picking a task up in a later session acks your own handoffs; `task done` resolves
+  agent handoffs. `task note 12,13` and `log add -t 12 -t 13` write to several tasks.
+- **CLI:** `note add` (alias of `task note`/`spec note`), `task artifact --branch/--commit/…/--pr`,
+  `task ls --spec`, `describe "spec add"`, and a did-you-mean hint on usage errors.
+- **Fixes:** `resume` printed its stale line as a raw Go value. `doctor` no longer reports
+  `missing_pr` for work merged without a PR (`merged:` evidence, `pr none`, or a commit on a
+  base branch). `doctor --fix` applies the fixable findings.
+
 agtrack 2.0 — the Go rewrite of agtrack 1.0 (Python).
 
 - One static binary for linux and macOS (amd64, arm64); no runtime to install.

@@ -333,6 +333,54 @@ comments (the default `manual` mode — `agtrack config set review.release auto`
 comment immediately); **Approve / Ready to build** records an approval for the current
 revision plus optional build notes.
 
+**Comment scopes.** A comment quotes text in one section (`quote`), or covers a whole
+section (`section`), a section and everything under it (`subtree`), a selection across
+sections (`range`) or the whole spec (`spec`). The comment dialog preselects the scope that
+matches how it was opened, and you can widen it. From the CLI:
+
+```sh
+agtrack spec note auth#tokens "…"                  # section
+agtrack spec note auth#tokens --subtree "…"        # section and below
+agtrack spec note auth#tokens..sessions "…"        # range
+agtrack spec note auth "…"                         # whole spec
+```
+
+`spec check SECTION` lists every open note covering the section (its own, subtree notes on
+its ancestors, ranges across it, whole-spec notes).
+
+**Resolve** acts in one click, with an Undo toast for 8 seconds; **with note…** (or
+`Shift+E`) asks for a rationale first. **Download .md** (`d`) saves the revision on screen.
+An approval relayed from chat (`spec approve auth --said-by NAME --quote "…"`) shows as
+relayed.
+
+**Keyboard.** Everything works without a pointer. `?` lists the keys, and its switch turns
+single-key shortcuts off (modifier keys and the palette stay on).
+
+| Key | Action |
+|---|---|
+| `Ctrl/Cmd+K` | command palette: commands (`>`), sections and threads (`#`), tasks and projects (`@`) |
+| `/` | filter the outline |
+| `j` / `k` | next / previous section |
+| `[` / `]` | previous / next top-level section |
+| `Home` / `End` | first / last section |
+| `n` / `p` | next / previous open thread |
+| `Shift+N` / `Shift+P` | next / previous thread, resolved included |
+| `v` | start a selection: `→`/`←` by word, `Shift+→`/`Shift+←` by sentence, `↓`/`↑` by block |
+| `c` | comment on the selection, or on the focused section |
+| `Shift+C` | comment on the whole spec |
+| `r` | reply to the selected thread |
+| `e` / `Shift+E` | resolve the selected thread / resolve it with a note |
+| `u` | reopen the selected thread |
+| `a` | approve |
+| `s` | send held comments |
+| `d` | download the markdown |
+| `o` / `t` | toggle the outline / the threads |
+| `Esc` | close the topmost dialog, drawer or selection |
+
+`agtrack serve` has the same palette, help and `Esc`. `j`/`k` move through rows and `Enter`
+opens one. `g p`, `g t`, `g s`, `g n` and `g r` jump to projects, tasks, specs, open notes
+and rules, and `#123` in the palette opens task 123.
+
 The viewer binds `127.0.0.1` only, requires the capability token in the link, validates the
 `Host` header, sends no CORS headers, renders markdown without raw HTML and Mermaid at
 `securityLevel: 'strict'` from an embedded, pinned copy, and exits after 30 idle minutes.

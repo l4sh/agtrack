@@ -242,6 +242,12 @@ with one `<!-- agtrack:id key -->` line above the heading, so the address surviv
 - **Lifecycle:** `spec mv <spec> <new path> [--repo-root D] [-p P]` after moving a file or
   repo; `spec relocate --from-root OLD --to-root NEW` after renaming a checkout; `spec retire
   <spec> --superseded-by <new>` instead of registering a second slug and leaving the old one.
+- **Comment scope:** `spec note auth#a..b "…"` (a range), `spec note auth#a --subtree "…"`,
+  `spec note auth "…"` (the whole spec). `spec check <section>` shows every open note that
+  covers it, including subtree, range and whole-spec notes.
+- **Relay the human's chat decisions:** `spec note … --said-by <human>`, `spec approve <spec>
+  --said-by <human> --quote "their words"`. These are only for what they actually said; a
+  relayed approval is always shown as relayed.
 - **Another branch's revision:** `spec link <spec>@N#<section> <task>` links a section only
   revision N has.
 
