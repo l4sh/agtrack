@@ -38,8 +38,14 @@ Unreleased — schema v5
   - deleting a project removes its specs' comments (v5 also cleans up older leftovers);
   - an idempotency receipt is forgotten when its target is deleted;
   - spec files are never written outside their checkout or through a symlink;
-  - concurrent first opens back up race-free;
-  - the session cookie name carries the port.
+  - concurrent first opens back up race-free.
+- **Viewer address:** `agtrack serve` listens on a fixed port (`config serve.port`, default
+  7787) and keeps its token in `<db>.serve.token`, so its link survives restarts and can be
+  bookmarked; `--rotate-token` replaces it. The token stays in the address bar in both viewers
+  and the session cookie is gone: browsers sent it to every service on 127.0.0.1. The bare
+  address answers with a page saying to open the full link. An open page that loses its connection
+  checks that the server holds its token (an HMAC challenge on `/api/ping`) before sending it
+  again, and so does `agtrack serve` before reusing or stopping a recorded server.
 - **Fixes:** `resume` printed its stale line as a raw Go value. `doctor` no longer reports
   `missing_pr` for work merged without a PR (`merged:` evidence, `pr none`, or a commit on a
   base branch). `doctor --fix` applies the fixable findings.

@@ -3,6 +3,7 @@ package web
 import (
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -44,7 +45,7 @@ func TestMarkdownExportRequiresToken(t *testing.T) {
 		{"query token only", u + "?t=tok", "", nil, "", 403},
 
 		{"header token", u, "tok", nil, "", 200},
-		{"a cookie is not a token", u, "", &http.Cookie{Name: "agtrack_session", Value: "tok"}, "", 403},
+		{"a cookie is not a token", u, "", &http.Cookie{Name: "agtrack_session_" + strings.TrimPrefix(base[strings.LastIndex(base, ":"):], ":"), Value: "tok"}, "", 403},
 		{"other spec", base + "/api/spec/other/markdown", "tok", nil, "", 404},
 		{"post is not an export", u, "tok", nil, "", 0},
 	}

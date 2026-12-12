@@ -630,6 +630,16 @@ var configKeys = map[string]configKey{
 	"pin.ttl":               {def: "12h", check: pinTTL},
 	"project.unlinked_repo": {def: "warn", allowed: []string{"warn", "refuse"}, fold: true},
 	"spec.require_commit":   {def: "false", allowed: boolValues, fold: true},
+	"serve.port":            {def: "7787", check: servePortValue},
+}
+
+// servePortValue validates config serve.port: 0 (random) or 1024-65535.
+func servePortValue(v string) (string, error) {
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n != 0 && (n < 1024 || n > 65535) {
+		return "", errs.New("serve.port: expected 0 (random) or a port from 1024 to 65535, got %q", v)
+	}
+	return strconv.Itoa(n), nil
 }
 
 // pinTTL validates config pin.ttl: 0 (never expire) or 30m, 12h, 2d.
@@ -642,9 +652,9 @@ func pinTTL(v string) (string, error) {
 }
 
 // configOrder is the order `config get` lists settings in.
-var configOrder = []string{"review.release", "actor.strict", "actor.required", "rules.approvers", "next.stale_days", "lessons.stale_days", "git.auto", "pin.ttl", "project.unlinked_repo", "spec.require_commit"}
+var configOrder = []string{"review.release", "actor.strict", "actor.required", "rules.approvers", "next.stale_days", "lessons.stale_days", "git.auto", "pin.ttl", "project.unlinked_repo", "spec.require_commit", "serve.port"}
 
-const configKnown = "review.release, actor.strict, actor.required, rules.approvers, next.stale_days, lessons.stale_days, git.auto, pin.ttl, project.unlinked_repo, spec.require_commit"
+const configKnown = "review.release, actor.strict, actor.required, rules.approvers, next.stale_days, lessons.stale_days, git.auto, pin.ttl, project.unlinked_repo, spec.require_commit, serve.port"
 
 func configGet(c *Ctx) error {
 	keys := []string{c.Str("key")}

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"github.com/l4sh/agtrack/internal/web"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -28,15 +29,17 @@ func writeRecord(t *testing.T, path string, r serveRecord) {
 	}
 }
 
-// pingStub answers /api/ping like a live server with the given pid and token.
+// pingStub answers the /api/ping challenge like a live server with the given
+// pid holding token.
 func pingStub(t *testing.T, pid int, token string) int {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/ping" || r.Header.Get("X-Agtrack-Token") != token {
+		nonce := r.Header.Get(web.ChallengeHeader)
+		if r.URL.Path != "/api/ping" || nonce == "" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"pid": pid})
+		json.NewEncoder(w).Encode(map[string]any{"pid": pid, "proof": web.Proof(token, nonce)})
 	}))
 	t.Cleanup(srv.Close)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
@@ -98,13 +101,18 @@ func TestServeRecordStaleIsRemoved(t *testing.T) {
 
 func TestServeRecordRemoveOnlyOwn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "t.db.serve.json")
-	writeRecord(t, path, serveRecord{PID: 4242, Port: 1, Token: "x"})
-	removeServeRecord(path, 4243, "x")
-	removeServeRecord(path, 4242, "other-token")
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("another process's record was removed")
+	own := serveRecord{PID: 4242, Port: 1, Token: "x", StartedAt: "t1"}
+	writeRecord(t, path, own)
+	for _, other := range []serveRecord{{PID: 4243, Port: 1, Token: "x", StartedAt: "t1"},
+		{PID: 4242, Port: 1, Token: "other-token", StartedAt: "t1"},
+		{PID: 4242, Port: 2, Token: "x", StartedAt: "t1"},
+		{PID: 4242, Port: 1, Token: "x", StartedAt: "t0"}} { // same process, an earlier server
+		removeServeRecord(path, other)
 	}
-	removeServeRecord(path, 4242, "x")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("another server's record was removed")
+	}
+	removeServeRecord(path, own)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("own record kept: %v", err)
 	}
@@ -126,14 +134,21 @@ func TestStopServerFallback(t *testing.T) {
 		t.Cleanup(func() { child.Process.Kill() })
 		return child, &exited
 	}
-	// stub answers ping with pid() while the child runs; it has no shutdown endpoint.
-	stub := func(pid func() int, exited *atomic.Bool) int {
+	// stub answers the ping challenge with pid() while the child runs, holding
+	// token key; it has no shutdown endpoint. sawToken records whether a
+	// client ever sent it the real token.
+	var sawToken atomic.Bool
+	stub := func(pid func() int, exited *atomic.Bool, key string) int {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/api/ping" || r.Header.Get("X-Agtrack-Token") != "tok" || exited.Load() {
+			if r.Header.Get("X-Agtrack-Token") == "tok" {
+				sawToken.Store(true)
+			}
+			nonce := r.Header.Get(web.ChallengeHeader)
+			if r.URL.Path != "/api/ping" || nonce == "" || exited.Load() {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"pid": pid()})
+			json.NewEncoder(w).Encode(map[string]any{"pid": pid(), "proof": web.Proof(key, nonce)})
 		}))
 		t.Cleanup(srv.Close)
 		_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
@@ -142,7 +157,7 @@ func TestStopServerFallback(t *testing.T) {
 	}
 
 	child, exited := start()
-	port := stub(func() int { return child.Process.Pid }, exited)
+	port := stub(func() int { return child.Process.Pid }, exited, "tok")
 	if err := stopServer(&serveRecord{PID: child.Process.Pid, Port: port, Token: "tok"}); err != nil {
 		t.Fatalf("fallback stop: %v", err)
 	}
@@ -152,12 +167,25 @@ func TestStopServerFallback(t *testing.T) {
 
 	// The ping names another pid: the recorded one is not this server's.
 	bystander, gone := start()
-	port = stub(func() int { return bystander.Process.Pid + 1 }, gone)
+	port = stub(func() int { return bystander.Process.Pid + 1 }, gone, "tok")
 	if err := stopServer(&serveRecord{PID: bystander.Process.Pid, Port: port, Token: "tok"}); err != nil {
 		t.Fatalf("stop of an unidentified server: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)
 	if gone.Load() {
 		t.Error("a process the ping did not identify was signalled")
+	}
+
+	// Another service took the port: it names the pid but cannot prove the
+	// token, so it is never sent the token and nothing is signalled.
+	sawToken.Store(false)
+	victim, killed := start()
+	port = stub(func() int { return victim.Process.Pid }, killed, "a different key")
+	if err := stopServer(&serveRecord{PID: victim.Process.Pid, Port: port, Token: "tok"}); err != nil {
+		t.Fatalf("stop against an impostor: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if killed.Load() || sawToken.Load() {
+		t.Errorf("impostor: signalled %v, sent the token %v", killed.Load(), sawToken.Load())
 	}
 }

@@ -22,16 +22,22 @@ http://127.0.0.1:<port>/s/<spec>?t=<token>
 ```
 
 - Page and SSE requests carry the token as `?t=<token>`.
-- API requests carry it in the `X-Agtrack-Token` header (the page reads it from its own URL
-  once, then strips it with `history.replaceState`).
+- API requests carry it in the `X-Agtrack-Token` header, read from the page's own URL.
+- The token stays in the address bar: a reload, a bookmark or the browser's history open the
+  page again. There is no cookie (browsers would send it to every service on 127.0.0.1,
+  whatever the port), and one is never accepted.
+- A page request without the token (the bare address typed by hand) gets `403` with a short
+  HTML page saying to open the full link.
+- `GET /api/ping` with `X-Agtrack-Challenge: <16-128 chars>` needs no token and answers
+  `{"proof": base64url(HMAC-SHA256(token, challenge)), "pid": N}`: a client checks that the
+  server on the port holds its token before sending it. The pages do this after the event
+  stream drops and send nothing until it passes (a stopped viewer's port may be taken by
+  another service); `agtrack serve` does it before reusing, stopping or rotating a server.
 - Fonts (Inter, JetBrains Mono; latin subset) are vendored under `/assets/vendor/fonts/`
   with their OFL licences and a `VERSIONS` file of sources and sha256 sums — no external font
   requests (`font-src 'self'`).
 - `style-src` allows inline styles only because Mermaid's SVG output embeds a `<style>`
   block; scripts stay `'self'` only.
-- The first `GET /s/{spec}?t=` sets `agtrack_session=<token>` (HttpOnly, SameSite=Strict,
-  Path=/), so a reload after the page stripped `?t=` still works; page, SSE and API requests
-  accept that cookie as an alternative to `?t=` / the header.
 - Every request: `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, else 403.
 - Every mutating request: `Content-Type: application/json`, else 415.
 - The server exits after an idle timeout (default 30m for `spec serve`, 2h for `agtrack serve`,
@@ -173,8 +179,8 @@ revision returns `"from": 0` and no changes.
 One revision's markdown as a download (`agtrack spec export`). `rev` defaults to the head;
 `pins=0` drops the `<!-- agtrack:id … -->` lines (default `1`; a stored spec's pins are
 generated from the store). Bad parameters are `400 invalid_argument`, an unknown revision
-`404 not_found`. Authentication as every API call (token header or the session cookie; the
-`?t=` query alone is refused).
+`404 not_found`. Authentication as every API call (the token header; the `?t=` query alone is
+refused).
 
 ```
 200 OK
@@ -295,9 +301,11 @@ removed). Only when the request fails (a server that predates the endpoint) does
 fall back to SIGTERM, and only while `GET /api/ping` still returns the recorded pid.
 
 prints `serving agtrack at http://127.0.0.1:<port>/?t=<token>`. The session rules above are
-unchanged: the first `GET /?t=` sets the `agtrack_session` cookie, API calls carry the
-`X-Agtrack-Token` header or the cookie, the `Host` check, CSP and 127.0.0.1-only bind apply,
-and every `POST` must be `application/json` (else `415`).
+unchanged: pages carry `?t=`, API calls the `X-Agtrack-Token` header, no cookie; the `Host`
+check, CSP and 127.0.0.1-only bind apply, and every `POST` must be `application/json` (else
+`415`). Unlike `spec serve`, the recorded `agtrack serve` listens on a fixed port (`config
+serve.port`, default 7787) with a token saved in `<db>.serve.token` (mode 0600), so its link
+survives restarts; `agtrack serve --rotate-token` replaces the token.
 
 ### Pages
 
@@ -426,7 +434,7 @@ structured errors (`not_found`, `invalid_argument`, `conflict`, …), plus `forb
   NAME` (default `human`), through a second store on the same connection — never as the
   `--actor`/`AGTRACK_ACTOR` of the agent running the server, which would hide them from its
   `--actor-not self` watch. Both refuse to start when `--as` equals the serving actor.
-- browse mode: every `/api/browse/` call needs the token header or the session cookie;
+- browse mode: every `/api/browse/` call needs the token header (there is no cookie);
   every write is a JSON `POST` built into a CLI verb from typed fields only (user text is
   passed as `--flag=value` or after `--`, never where it could parse as a flag); stored text
   is rendered with `textContent` and only `http(s)` URLs become links.

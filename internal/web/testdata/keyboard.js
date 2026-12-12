@@ -353,6 +353,47 @@ async function xss(browser, width, scheme) {
   await ctx.close();
 }
 
+// --- lost connection: no token to a server that cannot prove it holds it ----------------------
+
+async function impostor(browser) {
+  const tag = "1280px light:";
+  const tok = new URL(url).searchParams.get("t");
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  let armed = false;
+  const leaked = [];
+  page.on("request", (r) => {
+    if (armed && r.url().includes("/api/") && (r.headers()["x-agtrack-token"] || r.url().includes("t=" + tok))) leaked.push(r.url());
+  });
+  let pings = 0;
+  await page.route("**/api/events**", (r) => r.abort());
+  await page.route("**/api/ping", (r) => {
+    pings++;
+    r.fulfill({ status: 200, contentType: "application/json", body: '{"proof":"forged","pid":1}' });
+  });
+  await page.goto(url);
+  await page.waitForSelector("#section-tokens__rotation");
+  await page.waitForFunction(() => !document.getElementById("app").hasAttribute("aria-busy"));
+  const probed = await page.waitForFunction(() => true, null, { timeout: 100 }).then(async () => {
+    for (let i = 0; i < 40 && pings === 0; i++) await page.waitForTimeout(100);
+    return pings > 0;
+  });
+  check(probed, `${tag} after the stream drops the page challenges the server`);
+  armed = true;
+  await press(page, "d");
+  await press(page, "r");
+  await page.waitForTimeout(500);
+  check(leaked.length === 0, `${tag} nothing carrying the token went to a server that failed the challenge` + (leaked.length ? ": " + leaked.join(", ") : ""));
+  armed = false;
+  await page.unroute("**/api/events**");
+  await page.unroute("**/api/ping");
+  const back = await page
+    .waitForRequest((r) => r.url().includes("/api/events"), { timeout: 10000 })
+    .then(() => true, () => false);
+  check(back, `${tag} the page reconnects once the real server answers`);
+  await ctx.close();
+}
+
 (async () => {
   const browser = await chromium.launch(process.env.AGTRACK_CHROME ? { executablePath: process.env.AGTRACK_CHROME } : {});
   // The full matrix the spec asks for: 1280 and 390 px, light and dark.
@@ -368,6 +409,7 @@ async function xss(browser, width, scheme) {
     await resolveUndo(browser, width, scheme);
     await xss(browser, width, scheme);
   }
+  await impostor(browser);
   await browser.close();
   process.exit(failed ? 1 : 0);
 })().catch((err) => {

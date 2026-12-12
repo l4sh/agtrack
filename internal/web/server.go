@@ -12,7 +12,9 @@ package web
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -119,6 +121,18 @@ type Server struct {
 	assets   fs.FS
 	stopOnce sync.Once
 	stop     chan struct{}
+}
+
+// ChallengeHeader carries a client's nonce to GET /api/ping; the server
+// answers with Proof(token, nonce).
+const ChallengeHeader = "X-Agtrack-Challenge"
+
+// Proof is HMAC-SHA256(token, nonce), base64url: it shows the server holds
+// the token without revealing it.
+func Proof(token, nonce string) string {
+	m := hmac.New(sha256.New, []byte(token))
+	m.Write([]byte(nonce))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
 // NewToken mints a capability token: 32 bytes from crypto/rand, base64url.
@@ -304,6 +318,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.servePage(w, r, "index.html")
 	case path == "/" && s.o.Mode == ModeBrowse:
 		s.servePage(w, r, "browse.html")
+	case path == "/api/ping" && r.Header.Get(ChallengeHeader) != "":
+		// Identity without the token: the answer proves this server holds it,
+		// so a client checks who listens on the port before sending it (a
+		// stopped viewer's port may have been taken by another service).
+		nonce := r.Header.Get(ChallengeHeader)
+		if len(nonce) < 16 || len(nonce) > 128 {
+			writeErr(w, http.StatusBadRequest, "invalid_argument", "challenge must be 16-128 characters")
+			return
+		}
+		writeJSON(w, http.StatusOK, row.Of("proof", Proof(s.token, nonce), "pid", int64(os.Getpid())))
 	case path == "/api/ping":
 		// Liveness for `agtrack serve` reuse: token in the header only.
 		if !s.authHeader(r) {
@@ -365,7 +389,11 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, name string) 
 	if !s.authQuery(r) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
-		io.WriteString(w, needLinkPage)
+		if s.o.Mode == ModeBrowse {
+			io.WriteString(w, needLinkPage)
+		} else {
+			io.WriteString(w, needSpecLinkPage)
+		}
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -375,8 +403,8 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, name string) 
 	s.serveAsset(w, r, name)
 }
 
-// needLinkPage answers a page request without the token, such as the bare
-// address typed by hand.
+// needLinkPage and needSpecLinkPage answer a page request without the
+// token, such as the bare address typed by hand, in each mode.
 const needLinkPage = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>agtrack: open the full link</title></head>
 <body>
@@ -385,6 +413,18 @@ const needLinkPage = `<!doctype html>
 <ul>
 <li>Pick the full address from your browser history or bookmarks: start typing this address and the browser offers it.</li>
 <li>Or run <code>agtrack serve</code> again: it prints the link of the running viewer.</li>
+</ul>
+</body></html>
+`
+
+const needSpecLinkPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>agtrack: open the full link</title></head>
+<body>
+<h1>This agtrack viewer needs its full link</h1>
+<p>The address carries a token (<code>?t=…</code>) that this one is missing.</p>
+<ul>
+<li>Pick the full address from your browser history: start typing this address and the browser offers it.</li>
+<li>Or use the link <code>agtrack spec serve</code> printed when it started this viewer.</li>
 </ul>
 </body></html>
 `

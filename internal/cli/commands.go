@@ -353,7 +353,7 @@ func Tree() *argp.Command {
 	config := &argp.Command{Name: "config", Help: "preferences stored in the database", SubRequired: true,
 		Subs: []*argp.Command{
 			{Name: "get", Help: "print a setting", Run: Handler(configGet), Args: []argp.Arg{{Name: "key", NArgs: "?"}}},
-			{Name: "set", Help: "change a setting (known: review.release, actor.strict, actor.required, rules.approvers, next.stale_days, lessons.stale_days, git.auto, pin.ttl, project.unlinked_repo, spec.require_commit)", Run: Handler(configSet), Args: []argp.Arg{{Name: "key"}, {Name: "value"}}},
+			{Name: "set", Help: "change a setting (known: review.release, actor.strict, actor.required, rules.approvers, next.stale_days, lessons.stale_days, git.auto, pin.ttl, project.unlinked_repo, spec.require_commit, serve.port)", Run: Handler(configSet), Args: []argp.Arg{{Name: "key"}, {Name: "value"}}},
 		}}
 
 	root := &argp.Command{Name: "agtrack", Help: "Context / project / task / subtask tracker for agents and humans.", Epilog: Epilog, SubRequired: true,
@@ -395,12 +395,13 @@ func Tree() *argp.Command {
 					{Long: "--stale", Metavar: "DURATION", Default: "15m", Help: "with --until stale: how long a claim holder may stay quiet"},
 					{Long: "--all-contexts", Kind: argp.Bool}}},
 			{Name: "serve", Help: "browse and edit the store in a browser (127.0.0.1 only)", Run: Handler(cmdServe),
-				Flags: []argp.Flag{{Long: "--port", Kind: argp.Int, Default: 0, Help: "port (default: random)"},
+				Flags: []argp.Flag{{Long: "--port", Kind: argp.Int, Default: -1, Help: "port (default: config serve.port, 7787; 0 = random)"},
 					{Long: "--idle", Metavar: "DURATION", Default: "2h", Help: "exit after this long without requests; 0 = never"},
 					{Long: "--open", Kind: argp.Bool, Help: "open the page in a browser"},
 					{Long: "--as", Metavar: "NAME", Default: "human", Help: "actor for edits made in the browser (default human; must differ from yours)"},
 					{Long: "--new", Kind: argp.Bool, Help: "start another server even if one is running"},
-					{Long: "--restart", Kind: argp.Bool, Help: "stop the running server and start a fresh one"}}},
+					{Long: "--restart", Kind: argp.Bool, Help: "stop the running server and start a fresh one"},
+					{Long: "--rotate-token", Kind: argp.Bool, Help: "replace the saved token (old links stop working) and restart a running server"}}},
 			{Name: "dump", Help: "human-readable export of a whole context (yaml by default); not a backup format", Run: Handler(cmdDump), Flags: []argp.Flag{{Long: "--all-contexts", Kind: argp.Bool}}},
 			{Name: "info", Help: "database path, version and row counts", Run: Handler(cmdInfo),
 				Flags: []argp.Flag{{Long: "--usage", Kind: argp.Bool, Help: "event counts per actor and per command family, plus events with no actor"},

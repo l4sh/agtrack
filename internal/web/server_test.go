@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -371,7 +372,7 @@ func TestShutdownEndpoint(t *testing.T) {
 	// The cookie alone is not enough either.
 	req, _ := http.NewRequest("POST", sd, strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/json")
-	req.AddCookie(&http.Cookie{Name: "agtrack_session", Value: "tok"})
+	addLegacyCookies(req, "tok")
 	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 403 {
 		t.Errorf("cookie-only shutdown: %v %v", resp, err)
 	} else {
@@ -470,7 +471,7 @@ func TestTokenStaysInAddress(t *testing.T) {
 	}
 	for _, u := range []string{base + "/s/auth", base + "/api/spec/orbiter:api%2Fauth"} {
 		req, _ := http.NewRequest("GET", u, nil)
-		req.AddCookie(&http.Cookie{Name: "agtrack_session", Value: "tok"})
+		addLegacyCookies(req, "tok")
 		r, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -483,5 +484,43 @@ func TestTokenStaysInAddress(t *testing.T) {
 		if strings.HasPrefix(u, base+"/s/") && (!strings.Contains(string(body), "needs its full link") || !strings.HasPrefix(r.Header.Get("Content-Type"), "text/html")) {
 			t.Errorf("bare page: %q %s", r.Header.Get("Content-Type"), body)
 		}
+	}
+}
+
+// addLegacyCookies sends the session cookies older builds set, under both
+// names they used (plain, then suffixed with the port), with the real token.
+func addLegacyCookies(req *http.Request, token string) {
+	req.AddCookie(&http.Cookie{Name: "agtrack_session", Value: token})
+	if _, port, err := net.SplitHostPort(req.URL.Host); err == nil {
+		req.AddCookie(&http.Cookie{Name: "agtrack_session_" + port, Value: token})
+	}
+}
+
+// GET /api/ping with a challenge proves the server holds the token without
+// needing or revealing it; a bad challenge is refused.
+func TestPingChallenge(t *testing.T) {
+	base, _, cancel, _ := start(t, time.Hour)
+	defer cancel()
+	nonce := "0123456789abcdef-nonce"
+	req, _ := http.NewRequest("GET", base+"/api/ping", nil)
+	req.Header.Set(ChallengeHeader, nonce)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"proof":"`+Proof("tok", nonce)+`"`) || strings.Contains(string(body), "tok\"") {
+		t.Fatalf("challenge: %d %s", resp.StatusCode, body)
+	}
+	if Proof("tok", nonce) == Proof("other", nonce) || Proof("tok", nonce) == Proof("tok", nonce+"x") {
+		t.Fatal("proof does not depend on token and nonce")
+	}
+	req, _ = http.NewRequest("GET", base+"/api/ping", nil)
+	req.Header.Set(ChallengeHeader, "short")
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 400 {
+		t.Fatalf("short challenge: %v %v", resp, err)
+	} else {
+		resp.Body.Close()
 	}
 }

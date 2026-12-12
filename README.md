@@ -392,10 +392,22 @@ Every browser action goes through the same store, transactions and attribution a
 ### Browsing and editing everything: `agtrack serve`
 
 ```sh
-agtrack serve                      # prints http://127.0.0.1:<port>/?t=<token>
+agtrack serve                      # prints http://127.0.0.1:7787/?t=<token>
 agtrack serve -c work --as alex --idle 0 --open
 agtrack serve --restart            # replace the running server (e.g. after rebuilding)
+agtrack serve --rotate-token       # new token: every saved link stops working
 ```
+
+The address stays the same across restarts: the server listens on `config serve.port`
+(default 7787; `0` picks a random port, `--port` overrides it) and reuses the token saved in
+`<db>.serve.token` (mode 0600). Open the printed link once, then bookmark it or pick it from
+the browser's history. The token stays in the address bar; there is no cookie, which browsers
+would also send to other services on 127.0.0.1. Anyone who can read that link can use the
+app, so treat it like a password, and rotate it if it leaks (in a screen share, say).
+A server started beside the recorded one (`--new`, or another `--as`) gets a one-off token
+and a random port. When an open page loses its connection, it sends the token again only to
+a server that proves it holds it (a stopped viewer's port may meanwhile belong to another
+program), and reconnects by itself once `agtrack serve` is back.
 
 One server per database: a second `agtrack serve` (same `--as`) prints the running
 server's link instead of starting another, and `agtrack spec serve <spec>` links to the spec

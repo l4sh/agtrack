@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/l4sh/agtrack/internal/row"
 	"net"
 	"net/http"
 	"os"
@@ -106,6 +107,11 @@ func startDevServer(t *testing.T) string {
 	mux.Handle("/assets/", http.FileServer(http.FS(Assets)))
 	mux.HandleFunc("/api/spec/", srv.handleAPI)
 	mux.HandleFunc("/api/events", srv.handleEvents)
+	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
+		// The same challenge answer as the real server: the page checks it
+		// before reconnecting after a lost stream.
+		writeJSON(w, http.StatusOK, row.Of("proof", Proof(srv.token, r.Header.Get(ChallengeHeader)), "pid", int64(1)))
+	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

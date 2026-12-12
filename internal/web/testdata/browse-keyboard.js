@@ -130,6 +130,45 @@ async function run(browser, width, scheme) {
   await page.goto(url);
   await page.waitForFunction(() => !document.getElementById("app").hasAttribute("aria-busy"));
 
+  // The page proves the server holds its token without sending it.
+  const tok = new URL(url).searchParams.get("t");
+  const proofs = await page.evaluate(async (t) => {
+    const m = await import("/assets/conn.js");
+    return [await m.proveServer(t), await m.proveServer(t + "x")];
+  }, tok);
+  check(proofs[0] === true && proofs[1] === false, `${tag} proveServer tells our server from another (${proofs})`);
+
+  if (width === 1280 && scheme === "light") {
+    // Another service on the port after the stream drops: it never gets the token,
+    // and the page reconnects once the real server answers again.
+    const leaked = [];
+    const p2 = await ctx.newPage();
+    p2.on("request", (r) => {
+      if (r.url().includes("/api/") && (r.headers()["x-agtrack-token"] || r.url().includes("t=" + tok)) && impostor) leaked.push(r.url());
+    });
+    let impostor = false;
+    await p2.route("**/api/events**", (r) => r.abort());
+    await p2.route("**/api/ping", (r) => r.fulfill({ status: 200, contentType: "application/json", body: '{"proof":"forged","pid":1}' }));
+    await p2.goto(url);
+    const stopped = await p2
+      .waitForFunction(() => document.getElementById("conn").dataset.state === "stopped", null, { timeout: 8000 })
+      .then(() => true, () => false);
+    check(stopped, `${tag} a server that cannot prove the token is treated as stopped`);
+    impostor = true;
+    await p2.keyboard.press("g");
+    await p2.keyboard.press("n");
+    await p2.waitForTimeout(500);
+    check(leaked.length === 0, `${tag} nothing carrying the token went to it` + (leaked.length ? ": " + leaked.join(", ") : ""));
+    impostor = false;
+    await p2.unroute("**/api/events**");
+    await p2.unroute("**/api/ping");
+    const back = await p2
+      .waitForFunction(() => document.getElementById("conn").dataset.state === "live" && document.getElementById("stopped").hidden, null, { timeout: 10000 })
+      .then(() => true, () => false);
+    check(back, `${tag} the page reconnects once the real server answers`);
+    await p2.close();
+  }
+
   // Help and the switch.
   await page.locator("body").focus();
   await page.keyboard.press("?");

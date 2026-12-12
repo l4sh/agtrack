@@ -372,6 +372,7 @@ func TestServeBrowseGates(t *testing.T) {
 	withCookie := func(method, url, ctype, body string) int {
 		req, _ := http.NewRequest(method, url, strings.NewReader(body))
 		req.AddCookie(&http.Cookie{Name: "agtrack_session", Value: "tok"})
+		req.AddCookie(&http.Cookie{Name: "agtrack_session_" + req.URL.Port(), Value: "tok"})
 		if ctype != "" {
 			req.Header.Set("Content-Type", ctype)
 		}

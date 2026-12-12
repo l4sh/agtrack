@@ -9,6 +9,7 @@
 //     and sent as a header, never re-embedded in the DOM or in fetch bodies.
 
 import { createPalette, createHelp, pushModal, popModal, modalOpen, singleKeysOn, isTyping, radioGroup, MOD } from "./kbd.js";
+import { pageToken, withToken as addToken, proveServer } from "./conn.js";
 
 const SELECTION_CONTEXT_CHARS = 32;
 const UNDO_MS = 8000;
@@ -39,17 +40,17 @@ function bootSession() {
   const path = decodeURIComponent(location.pathname);
   const m = /^\/s\/(.+)$/.exec(path);
   const specRef = m ? m[1] : "";
-  const token = new URLSearchParams(location.search).get("t") || "";
-  return { token, specRef };
+  return { token: pageToken(), specRef };
 }
 
-// withToken adds this page's token to a same-origin path ("/#/p/x"), so a
-// link to the other page opens with it.
-function withToken(path) {
-  if (!session.token) return path;
-  const i = path.indexOf("#");
-  const [p, hash] = i < 0 ? [path, ""] : [path.slice(0, i), path.slice(i)];
-  return p + (p.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(session.token) + hash;
+const withToken = (path) => addToken(path, session.token);
+
+// Set when the event stream drops: nothing carrying the token is sent until the server on
+// this port proves it holds the token (a stopped viewer's port may be another service's).
+let disconnected = false;
+
+function assertConnected() {
+  if (disconnected) throw new ApiError("disconnected", "The viewer is not reachable; this page reconnects when it is back.");
 }
 
 /** @type {Session} */
@@ -83,6 +84,7 @@ async function busy(form, fn) {
  * @param {{method?: string, body?: unknown}} [opts]
  */
 async function api(path, opts = {}) {
+  assertConnected();
   const headers = session.token ? { "X-Agtrack-Token": session.token } : {};
   let body;
   if (opts.body !== undefined) {
@@ -140,6 +142,7 @@ const postRelease = () => api(apiPath("/release"), { method: "POST", body: {} })
  * appears in a link.
  */
 async function downloadMarkdown(rev) {
+  assertConnected();
   const headers = session.token ? { "X-Agtrack-Token": session.token } : {};
   let res;
   try {
@@ -3083,8 +3086,23 @@ function connectEvents() {
   });
 
   es.addEventListener("error", () => {
-    // EventSource retries on its own; nothing to do here beyond letting it.
+    // Never let EventSource retry on its own: it would resend the token to whatever answers
+    // on this port. Reconnect only to a server that proves it holds the token.
+    es.close();
+    disconnected = true;
+    clearTimeout(state.probeTimer);
+    state.probeTimer = setTimeout(probe, 1000);
   });
+}
+
+async function probe() {
+  if (await proveServer(session.token)) {
+    disconnected = false;
+    connectEvents();
+    refreshAll();
+    return;
+  }
+  state.probeTimer = setTimeout(probe, 5000);
 }
 
 // ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@
 //     and sent as a header, never re-embedded in the DOM or in request bodies.
 
 import { createPalette, createHelp, pushModal, popModal, modalOpen, singleKeysOn, isTyping, MOD } from "./kbd.js";
+import { pageToken, withToken as addToken, proveServer } from "./conn.js";
 
 const SSE_DEBOUNCE_MS = 300;
 const UNDO_MS = 8000;
@@ -29,17 +30,10 @@ const STATUS_MARK = { todo: "[ ]", "in-progress": "[~]", done: "[x]", cancelled:
 // ---------------------------------------------------------------------------
 
 function bootSession() {
-  return { token: new URLSearchParams(location.search).get("t") || "" };
+  return { token: pageToken() };
 }
 
-// withToken adds this page's token to a same-origin path ("/s/x#sec"), so a
-// link to the other page opens with it.
-function withToken(path) {
-  if (!session.token) return path;
-  const i = path.indexOf("#");
-  const [p, hash] = i < 0 ? [path, ""] : [path.slice(0, i), path.slice(i)];
-  return p + (p.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(session.token) + hash;
-}
+const withToken = (path) => addToken(path, session.token);
 
 const session = bootSession();
 
@@ -57,6 +51,8 @@ class ApiError extends Error {
 }
 
 async function api(path, opts = {}) {
+  // After a lost connection the token goes out again only once the server proved it holds it.
+  if (state.stopped) throw new ApiError("disconnected", "The server is not reachable; this page reconnects when it is back.", null, 0);
   const headers = session.token ? { "X-Agtrack-Token": session.token } : {};
   // A read made by a live refresh (or the liveness probe) is not the human's
   // activity: the server leaves its idle clock alone for it.
@@ -1748,26 +1744,32 @@ function connectEvents() {
     state.sseTimer = setTimeout(() => render({ keepScroll: true }), SSE_DEBOUNCE_MS);
   });
   es.addEventListener("error", () => {
+    // Never let EventSource retry on its own: it would resend the token to whatever
+    // answers on this port, and a stopped viewer's port may now be another service's.
+    es.close();
     if (state.stopped) return;
     setConn("reconnecting");
     clearTimeout(probeTimer);
-    // EventSource retries on its own. If the server itself is gone (idle timeout),
-    // say so instead of spinning forever.
-    probeTimer = setTimeout(probe, 2500);
+    probeTimer = setTimeout(probe, 1000);
   });
 }
 
+// probe checks, without the token, that our server is back; until then nothing is sent.
 async function probe() {
-  try {
-    await api("/api/browse/contexts", { refresh: true });
-  } catch (err) {
-    if (err.status === 0 || err.status === 403) {
-      state.stopped = true;
-      if (state.es) state.es.close();
-      setConn("stopped");
-      document.getElementById("stopped").hidden = false;
+  const ok = await proveServer(session.token);
+  if (ok) {
+    if (state.stopped) {
+      state.stopped = false;
+      document.getElementById("stopped").hidden = true;
+      render({ keepScroll: true });
     }
+    connectEvents();
+    return;
   }
+  state.stopped = true;
+  setConn("stopped");
+  document.getElementById("stopped").hidden = false;
+  probeTimer = setTimeout(probe, 5000);
 }
 
 // ---------------------------------------------------------------------------
