@@ -67,6 +67,9 @@ func (r *inproc) run(expectTitle *string, argv ...string) (any, error) {
 	s.Session = r.session
 	s.CwdRepo = r.cwdRepo
 	c.S = s
+	if err := applyRelay(c, res); err != nil {
+		return nil, err
+	}
 	if r.checkActor {
 		if err := c.checkActor(res); err != nil {
 			return nil, err

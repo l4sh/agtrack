@@ -112,6 +112,7 @@ func taskLs(c *Ctx) error {
 		Tags: c.Tags("tag"), TagsAll: c.Bool("tags_all"), Grep: c.Str("grep"), Since: since,
 		Repo: c.Str("repo"), Limit: c.Int("limit"), Order: c.Str("order"), AllContexts: c.Bool("all_contexts"),
 		Unclaimed: c.Bool("unclaimed"), Ready: c.Bool("ready"), Blocked: c.Bool("blocked"), MissingArtifact: c.Str("missing_artifact"),
+		Spec: c.Str("spec"),
 	})
 	if err != nil {
 		return err
@@ -219,9 +220,23 @@ func noteLinesKind(notes []*row.Row) []string {
 		if !n.IsNull("resolved_at") && n.Has("resolved_at") {
 			prefix += "(resolved) "
 		}
-		out = append(out, n.Str("created")+" "+prefix+n.Str("body"))
+		out = append(out, n.Str("created")+" "+prefix+noteBody(n))
 	}
 	return out
+}
+
+// noteBody is a note's text; a relayed statement names who said it and who
+// wrote it down: `luis (relayed by bot): "ship it" — approved in chat`.
+func noteBody(n *row.Row) string {
+	who := n.Str("said_by")
+	if who == "" {
+		return n.Str("body")
+	}
+	head := who + " (relayed by " + n.Str("actor") + ")"
+	if q := n.Str("said_quote"); q != "" {
+		return head + ": \"" + q + "\" — " + n.Str("body")
+	}
+	return head + ": " + n.Str("body")
 }
 
 func claimLine(task *row.Row) string {
@@ -708,6 +723,23 @@ func tagRm(c *Ctx) error {
 }
 
 // --- pull requests ---------------------------------------------------------------------
+
+// prNone records a deliberate no-PR delivery as a no-pr artifact.
+func prNone(c *Ctx) error {
+	reason := strings.TrimSpace(c.Str("reason"))
+	if reason == "" {
+		return errs.Usage("pr none needs --reason (why the task has no PR)")
+	}
+	task, err := c.S.GetTask(c.Str("task"), true)
+	if err != nil {
+		return err
+	}
+	a, err := c.S.AddArtifact(task, "no-pr", reason, "")
+	if err != nil {
+		return err
+	}
+	return c.mutated(fmt.Sprintf("task %d: no PR (%s)", task.Int("id"), reason), a)
+}
 
 func prAdd(c *Ctx) error {
 	show := func(ids []int64) error {

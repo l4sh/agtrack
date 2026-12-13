@@ -38,7 +38,8 @@ async function splitView(browser) {
   const outline = page.locator("#outline");
   const rail = page.locator("#rail");
   check((await outline.isVisible()) && (await rail.isVisible()), "wide: outline and notes rail are side by side");
-  check(!(await page.locator("#btn-outline").isVisible()), "wide: no Outline drawer button");
+  // Wide, the Outline button (o) shows and hides the column instead of opening a drawer.
+  check((await page.locator("#btn-outline").getAttribute("aria-expanded")) === "true", "wide: the Outline button reports the column shown");
 
   const w1 = await openDiagram(page, 0);
   const float1 = await w1.boundingBox();

@@ -12,7 +12,9 @@ package web
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -53,11 +55,14 @@ type Backend interface {
 	SpecAddNote(specID int64, in store.SpecNoteInput) (note *row.Row, pinned string, fileModified bool, err error)
 	SpecRelease(specID int64) (released int, cursor int64, err error)
 	SpecApprove(specID int64, note string, buildNotes []string) (approval *row.Row, buildNoteRows []*row.Row, err error)
+	SpecApproveRevision(specID, rev int64, note string, buildNotes []string) (approval *row.Row, buildNoteRows []*row.Row, err error)
 	SpecEventsAfter(specID, after int64, limit int) ([]*row.Row, error)
 	SpecNoteBelongs(specID, noteID int64) (bool, error)
 	ResolveNote(id int64, rationale string, reopen bool) (*row.Row, bool, error)
+	ReopenNoteThread(id int64) (*row.Row, bool, error)
 	SpecDiff(specID int64, from, to int) ([]*row.Row, error)
 	SpecVersions(specID int64) ([]*row.Row, error)
+	SpecExport(specID int64, rev int, pins bool) (slug string, n int64, body []byte, err error)
 }
 
 // Modes of a serving session.
@@ -116,6 +121,18 @@ type Server struct {
 	assets   fs.FS
 	stopOnce sync.Once
 	stop     chan struct{}
+}
+
+// ChallengeHeader carries a client's nonce to GET /api/ping; the server
+// answers with Proof(token, nonce).
+const ChallengeHeader = "X-Agtrack-Challenge"
+
+// Proof is HMAC-SHA256(token, nonce), base64url: it shows the server holds
+// the token without revealing it.
+func Proof(token, nonce string) string {
+	m := hmac.New(sha256.New, []byte(token))
+	m.Write([]byte(nonce))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
 // NewToken mints a capability token: 32 bytes from crypto/rand, base64url.
@@ -301,6 +318,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.servePage(w, r, "index.html")
 	case path == "/" && s.o.Mode == ModeBrowse:
 		s.servePage(w, r, "browse.html")
+	case path == "/api/ping" && r.Header.Get(ChallengeHeader) != "":
+		// Identity without the token: the answer proves this server holds it,
+		// so a client checks who listens on the port before sending it (a
+		// stopped viewer's port may have been taken by another service).
+		nonce := r.Header.Get(ChallengeHeader)
+		if len(nonce) < 16 || len(nonce) > 128 {
+			writeErr(w, http.StatusBadRequest, "invalid_argument", "challenge must be 16-128 characters")
+			return
+		}
+		writeJSON(w, http.StatusOK, row.Of("proof", Proof(s.token, nonce), "pid", int64(os.Getpid())))
 	case path == "/api/ping":
 		// Liveness for `agtrack serve` reuse: token in the header only.
 		if !s.authHeader(r) {
@@ -328,23 +355,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.stopOnce.Do(func() { close(s.stop) })
 	case path == "/api/events":
-		if !s.authQuery(r) && !s.authHeader(r) && !s.authCookie(r) {
+		if !s.authQuery(r) && !s.authHeader(r) {
 			writeErr(w, http.StatusForbidden, "forbidden", "missing or wrong token")
 			return
 		}
 		s.events(w, r)
 	case strings.HasPrefix(path, "/api/spec/"):
-		// Header or the SameSite=Strict cookie. Cross-site requests carry
-		// neither, and POSTs must also be application/json (no simple form CSRF).
-		if !s.authHeader(r) && !s.authCookie(r) {
+		// The token in a header only. Cross-site requests cannot set it,
+		// and POSTs must also be application/json (no simple form CSRF).
+		if !s.authHeader(r) {
 			writeErr(w, http.StatusForbidden, "forbidden", "missing or wrong token")
 			return
 		}
 		s.api(w, r, strings.TrimPrefix(path, "/api/spec/"))
 	case strings.HasPrefix(path, "/api/browse/") && s.o.Mode == ModeBrowse:
-		// Same posture as the spec API: header or SameSite=Strict cookie,
-		// and POSTs must be application/json.
-		if !s.authHeader(r) && !s.authCookie(r) {
+		// Same posture as the spec API: the token in a header, and POSTs
+		// must be application/json.
+		if !s.authHeader(r) {
 			writeErr(w, http.StatusForbidden, "forbidden", "missing or wrong token")
 			return
 		}
@@ -354,16 +381,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// servePage serves an HTML page: the token in ?t= (first load) or the
-// session cookie, GET only.
+// servePage serves an HTML page, GET only. The token stays in the address
+// (?t=) for as long as the page is open: a reload, a bookmark or the
+// browser's history keep working, and nothing is stored in a cookie, which
+// browsers would also send to every other service on 127.0.0.1.
 func (s *Server) servePage(w http.ResponseWriter, r *http.Request, name string) {
-	if s.authQuery(r) {
-		// The page strips ?t= from the address bar; a strict, HttpOnly
-		// session cookie lets a reload (or a second tab) keep working.
-		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: s.token, Path: "/",
-			HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	} else if !s.authCookie(r) {
-		writeErr(w, http.StatusForbidden, "forbidden", "missing or wrong token")
+	if !s.authQuery(r) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		if s.o.Mode == ModeBrowse {
+			io.WriteString(w, needLinkPage)
+		} else {
+			io.WriteString(w, needSpecLinkPage)
+		}
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -373,6 +403,32 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, name string) 
 	s.serveAsset(w, r, name)
 }
 
+// needLinkPage and needSpecLinkPage answer a page request without the
+// token, such as the bare address typed by hand, in each mode.
+const needLinkPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>agtrack: open the full link</title></head>
+<body>
+<h1>This agtrack viewer needs its full link</h1>
+<p>The address carries a token (<code>?t=…</code>) that this one is missing.</p>
+<ul>
+<li>Pick the full address from your browser history or bookmarks: start typing this address and the browser offers it.</li>
+<li>Or run <code>agtrack serve</code> again: it prints the link of the running viewer.</li>
+</ul>
+</body></html>
+`
+
+const needSpecLinkPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>agtrack: open the full link</title></head>
+<body>
+<h1>This agtrack viewer needs its full link</h1>
+<p>The address carries a token (<code>?t=…</code>) that this one is missing.</p>
+<ul>
+<li>Pick the full address from your browser history: start typing this address and the browser offers it.</li>
+<li>Or use the link <code>agtrack spec serve</code> printed when it started this viewer.</li>
+</ul>
+</body></html>
+`
+
 func (s *Server) tokenOK(got string) bool {
 	return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) == 1
 }
@@ -380,14 +436,6 @@ func (s *Server) tokenOK(got string) bool {
 func (s *Server) authQuery(r *http.Request) bool { return s.tokenOK(r.URL.Query().Get("t")) }
 
 func (s *Server) authHeader(r *http.Request) bool { return s.tokenOK(r.Header.Get("X-Agtrack-Token")) }
-
-// sessionCookie carries the capability token after the first tokened load.
-const sessionCookie = "agtrack_session"
-
-func (s *Server) authCookie(r *http.Request) bool {
-	c, err := r.Cookie(sessionCookie)
-	return err == nil && s.tokenOK(c.Value)
-}
 
 func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name string) {
 	if name == "" || strings.Contains(name, "..") || strings.HasPrefix(name, "dev/") {
@@ -476,7 +524,7 @@ func requireJSON(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// api routes /api/spec/{spec}[/tasks|/diff|/note|/note/{id}/resolve|/release|/approve].
+// api routes /api/spec/{spec}[/tasks|/diff|/markdown|/note|/note/{id}/resolve|/note/{id}/reopen|/release|/approve].
 // Under spec serve the server is bound to one spec and {spec} must name it.
 func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 	specPart, tail, _ := strings.Cut(rest, "/")
@@ -522,9 +570,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 			}
 		}
 		s.locked(w, func() (any, error) { return s.diff(id, from, to) })
+	case tail == "markdown" && r.Method == http.MethodGet:
+		s.markdown(w, r, id)
 	case tail == "note" && r.Method == http.MethodPost:
 		var in struct {
 			Section, Quote, Prefix, Suffix, Kind, Body string
+			Scope, Span                                string
 			ParentID                                   *int64 `json:"parent_id"`
 		}
 		if !decode(w, r, &in) {
@@ -554,7 +605,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 		var err error
 		s.withLock(func() {
 			note, pinned, modified, err = s.o.Store.SpecAddNote(id, store.SpecNoteInput{Section: in.Section, Quote: in.Quote,
-				Prefix: in.Prefix, Suffix: in.Suffix, Kind: kind, Body: in.Body, ParentID: parent, RepoRoot: s.o.RepoRoot})
+				Scope: in.Scope, Span: in.Span, Prefix: in.Prefix, Suffix: in.Suffix, Kind: kind, Body: in.Body, ParentID: parent, RepoRoot: s.o.RepoRoot})
 		})
 		if err != nil {
 			storeErr(w, err)
@@ -565,9 +616,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 			p = pinned
 		}
 		writeJSON(w, http.StatusCreated, row.Of("note", note, "pinned", p, "file_modified", modified))
-	case strings.HasPrefix(tail, "note/") && strings.HasSuffix(tail, "/resolve") && r.Method == http.MethodPost:
-		nid, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(tail, "note/"), "/resolve"), 10, 64)
-		if err != nil {
+	case strings.HasPrefix(tail, "note/") && r.Method == http.MethodPost &&
+		(strings.HasSuffix(tail, "/resolve") || strings.HasSuffix(tail, "/reopen")):
+		// resolve, or reopen (the viewer's undo): both answer with the note.
+		idPart, action, _ := strings.Cut(strings.TrimPrefix(tail, "note/"), "/")
+		nid, err := strconv.ParseInt(idPart, 10, 64)
+		if err != nil || nid <= 0 || (action != "resolve" && action != "reopen") {
 			writeErr(w, http.StatusNotFound, "not_found", "no such note")
 			return
 		}
@@ -583,7 +637,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 			if !ok {
 				return nil, errs.NotFound("note", fmt.Sprint(nid), "no such note on this spec: %d", nid)
 			}
-			if _, _, err := s.o.Store.ResolveNote(nid, in.Note, false); err != nil {
+			if action == "reopen" {
+				_, _, err = s.o.Store.ReopenNoteThread(nid)
+			} else {
+				_, _, err = s.o.Store.ResolveNote(nid, in.Note, false)
+			}
+			if err != nil {
 				return nil, err
 			}
 			model, err := s.o.Store.SpecModel(id)
@@ -613,12 +672,13 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 		var in struct {
 			Note       string
 			BuildNotes []string `json:"build_notes"`
+			Revision   int64    // the revision the reviewer saw; 0 = the head
 		}
 		if !decode(w, r, &in) {
 			return
 		}
 		s.locked(w, func() (any, error) {
-			a, bn, err := s.o.Store.SpecApprove(id, in.Note, in.BuildNotes)
+			a, bn, err := s.o.Store.SpecApproveRevision(id, in.Revision, in.Note, in.BuildNotes)
 			if err != nil {
 				return nil, err
 			}
@@ -630,6 +690,61 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 	default:
 		writeErr(w, http.StatusNotFound, "not_found", "no such endpoint")
 	}
+}
+
+// markdown is GET /api/spec/{spec}/markdown?rev=N&pins=0|1: one revision's
+// text as a download. The file name is built from the slug (already
+// [a-z0-9-], filtered again here) and the revision number only, never from
+// the title, so nothing user-written reaches the header.
+func (s *Server) markdown(w http.ResponseWriter, r *http.Request, id int64) {
+	q := r.URL.Query()
+	rev := 0
+	if v := q.Get("rev"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			writeErr(w, http.StatusBadRequest, errs.TokInvalidArgument, "rev must be a revision number ≥ 1")
+			return
+		}
+		rev = n
+	}
+	pins := true
+	switch q.Get("pins") {
+	case "", "1":
+	case "0":
+		pins = false
+	default:
+		writeErr(w, http.StatusBadRequest, errs.TokInvalidArgument, "pins must be 0 or 1")
+		return
+	}
+	var slug string
+	var n int64
+	var body []byte
+	var err error
+	s.withLock(func() { slug, n, body, err = s.o.Store.SpecExport(id, rev, pins) })
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/markdown; charset=utf-8")
+	h.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-r%d.md"`, safeSlug(slug), n))
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(http.StatusOK)
+	w.Write(body)
+}
+
+// safeSlug keeps [a-z0-9-] and replaces anything else with '-'.
+func safeSlug(slug string) string {
+	b := []byte(slug)
+	for i, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			b[i] = '-'
+		}
+	}
+	if len(b) == 0 {
+		return "spec"
+	}
+	return string(b)
 }
 
 // diff compares two revisions for the page. to defaults to the head; from to
@@ -669,7 +784,8 @@ func (s *Server) diff(id int64, from, to int) (any, error) {
 	}
 	vs := make([]*row.Row, 0, len(versions))
 	for _, v := range versions {
-		vs = append(vs, row.Of("n", v.Int("n"), "imported_at", v.Get("imported_at"), "actor", v.Get("actor")))
+		vs = append(vs, row.Of("n", v.Int("n"), "imported_at", v.Get("imported_at"), "actor", v.Get("actor"),
+			"git_branch", v.Get("git_branch"), "uncommitted", v.Get("uncommitted") == true))
 	}
 	out := row.Of("from", int64(from), "to", int64(to), "head", int64(head), "approved_revision", nilIfZero(approved),
 		"versions", vs, "changes", []*row.Row{})

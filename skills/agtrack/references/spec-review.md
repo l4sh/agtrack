@@ -17,7 +17,7 @@ agtrack spec serve <spec> --as <human-name> --idle 2h
 - The link carries a capability token; the server binds 127.0.0.1 only and exits after the
   idle timeout. Give the human the **whole** URL and also write it to a file - terminals
   wrap long lines and a truncated token gives `{"error":"forbidden","message":"missing or
-  wrong token"}`. After the first load a session cookie keeps reloads working.
+  wrong token"}`. The token stays in the address bar, so reloads and bookmarks keep working.
 - If the human already runs `agtrack serve` (same `--as`), `spec serve` prints a link to the
   spec on that server and **exits at once** instead of blocking; hand over that link. A
   new server means a new port and token: always hand over the new link.
@@ -54,8 +54,10 @@ agtrack spec watch <spec> --actor-not self --after <cursor> --timeout 29m
 1. `agtrack spec notes <spec> --open` - ids, kinds, the quoted text.
 2. Edit the markdown. The human's comments have already **pinned** the sections they
    touched (one `<!-- agtrack:id ... -->` line each) - those diffs are expected; leave them.
-3. **Commit only the spec file** (`git commit -- path/to/spec.md`): other work may be in
-   progress in the same tree. `spec sync` refuses a file with uncommitted changes (exit 4).
+3. **Commit only the spec file** (`git commit -- path/to/spec.md`) when the repo's rules ask
+   for committed specs: other work may be in progress in the same tree. `spec sync` imports
+   an uncommitted file too, marking the revision `(uncommitted)`; it refuses one (exit 4)
+   only under `config spec.require_commit true`.
 4. `agtrack spec sync <spec>` - imports a new revision. Pins create revisions too, so the
    number jumps; that is normal.
 5. `agtrack note reply <id> "what changed, in which revision"`. Where you chose specifics

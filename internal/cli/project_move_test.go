@@ -98,7 +98,7 @@ func TestProjectMerge(t *testing.T) {
 	if _, _, code := e.run("check", "pr", "-p", "platform"); code != 20 {
 		t.Errorf("rule not merged: exit %d", code)
 	}
-	if got := e.ok("info"); !strings.Contains(got, "project: platform\n") {
+	if got := e.ok("info"); !strings.Contains(got, "project: platform (actor pin)\n") {
 		t.Errorf("pin not merged:\n%s", got)
 	}
 	e.fails(3, "project", "show", "platform:tools")

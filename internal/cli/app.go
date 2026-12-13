@@ -96,6 +96,7 @@ func isEPIPE(err error) bool {
 
 // Run parses argv, runs the command and maps failures to exit codes.
 func Run(argv []string, st Streams) (code int) {
+	argv = rewriteAliases(argv)
 	format := sniffFormat(argv)
 	p := NewParser()
 	res, err := p.Parse(argv)
@@ -134,7 +135,10 @@ func Run(argv []string, st Streams) (code int) {
 	}
 	c.S.Session = c.Session
 	c.S.Context = c.Context
-	c.S.CwdRepo = cwdRepo
+	c.S.CwdRepo = cwdRepoProbe
+	if err := applyRelay(c, res); err != nil {
+		return reportError(st, format, err, p, argv, c.DBPath)
+	}
 	if c.idemKey != "" {
 		c.idemSHA = requestSHA(res.Path, res.Values, c.Actor, c.Context)
 		rc, hit, err := c.S.CheckReceipt(c.idemKey, c.idemSHA)
@@ -149,6 +153,7 @@ func Run(argv []string, st Streams) (code int) {
 	if err == nil {
 		c.FlushHint()
 	}
+	c.flushNotices(err == nil && idemVerbs[strings.Join(res.Path, " ")])
 	return finish(st, format, err, c.DBPath, p, argv)
 }
 
@@ -309,8 +314,15 @@ func reportError(st Streams, format string, err error, p *argp.Parser, argv []st
 	if !ok {
 		e = &errs.Error{Code: errs.ExitError, Token: errs.TokError, Message: err.Error()}
 	}
+	hint := ""
+	if e.Code == errs.ExitUsage && p != nil {
+		hint = suggestFix(p, argv, e.Message)
+	}
 	if structured {
 		obj := row.Of("error", e.Token, "code", int64(e.Code), "message", e.Message)
+		if hint != "" {
+			obj.Set("hint", hint)
+		}
 		if e.Entity != "" {
 			obj.Set("entity", e.Entity)
 		}
@@ -328,6 +340,9 @@ func reportError(st Streams, format string, err error, p *argp.Parser, argv []st
 		fmt.Fprintln(st.Err, p.UsageLine(path))
 		prog := strings.TrimSpace("agtrack " + strings.Join(path, " "))
 		fmt.Fprintf(st.Err, "%s: error: %s\n", prog, e.Message)
+		if hint != "" {
+			fmt.Fprintf(st.Err, "agtrack: hint: %s\n", hint)
+		}
 		return e.Code
 	}
 	fmt.Fprintf(st.Err, "agtrack: %s\n", e.Message)
@@ -364,4 +379,43 @@ func detectSession(flag string) (id, source string) {
 		}
 	}
 	return "", ""
+}
+
+// flushNotices prints the store's one-line warnings (a pin ignored or
+// expired, a write from an unlinked repo) on stderr, and after a create that
+// fell back to an agent pin, where it was filed: a misfile is visible at
+// once. Under -f json/jsonl/yaml each goes to stderr as {"notice": "..."}.
+func (c *Ctx) flushNotices(created bool) {
+	if c.S == nil {
+		return
+	}
+	lines := append([]string{}, c.S.Notices...)
+	if source, path := c.S.PinUsed(); created && (source == store.SourceSessionPin || source == store.SourceActorPin) {
+		lines = append(lines, fmt.Sprintf("→ filed in %s (%s)", path, strings.ReplaceAll(source, "-", " ")))
+	}
+	for _, n := range lines {
+		if c.structured() {
+			c.Err.Write(render.JSONCompact(row.Of("notice", n)))
+			fmt.Fprintln(c.Err)
+		} else {
+			fmt.Fprintln(c.Err, n)
+		}
+	}
+}
+
+// applyRelay copies --said-by/--quote onto the store, so every note and
+// event this invocation writes is marked as relaying a human's words. Run
+// and the in-process runner (batch, the browse app) share it.
+func applyRelay(c *Ctx, res *argp.Result) error {
+	// spec note's --quote is the selected text, not the relayed words.
+	quoteIsWords := strings.Join(res.Path, " ") != "spec note"
+	if by := strings.TrimSpace(strOr(res.Values["said_by"])); by != "" {
+		c.S.SaidBy = by
+		if quoteIsWords {
+			c.S.SaidQuote = strings.TrimSpace(strOr(res.Values["quote"]))
+		}
+	} else if _, declared := res.Values["said_by"]; declared && quoteIsWords && res.Given["quote"] {
+		return errs.Usage("--quote goes with --said-by NAME (who said it)")
+	}
+	return nil
 }

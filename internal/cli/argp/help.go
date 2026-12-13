@@ -32,7 +32,7 @@ func (p *Parser) UsageLine(path []string) string {
 	var opts, pos []string
 	for _, a := range s.actions {
 		switch {
-		case a.kind == actFlag && a.suppress && c != p.Root:
+		case a.kind == actFlag && a.suppress && c != p.Root, a.kind == actFlag && a.flag.Hidden:
 			continue
 		case len(a.opts) > 0:
 			part := a.opts[0]
@@ -121,6 +121,9 @@ func (p *Parser) Help(path []string) string {
 		case actVersion:
 			globalItems = append(globalItems, [2]string{flagInvocation(a), "show program's version number and exit"})
 		case actFlag:
+			if a.flag.Hidden {
+				continue
+			}
 			item := [2]string{flagInvocation(a), a.flag.Help}
 			switch {
 			case !a.suppress:

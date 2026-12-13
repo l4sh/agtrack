@@ -17,6 +17,13 @@ func status(st string, h func(*Ctx, string) error) Handler {
 	return func(c *Ctx) error { return h(c, st) }
 }
 
+// saidByFlag and saidQuoteFlag record that a human said something in chat
+// and the agent wrote it down (section 10 of the December 2026 spec).
+var (
+	saidByFlag    = argp.Flag{Long: "--said-by", Metavar: "NAME", Help: "relay what a human said in chat: who said it"}
+	saidQuoteFlag = argp.Flag{Long: "--quote", Metavar: "TEXT", Help: "with --said-by: their exact words"}
+)
+
 // Globals are accepted at every level (go spec §3.3).
 var Globals = []argp.Flag{
 	{Long: "--db", Metavar: "PATH", Help: "database file (default $AGTRACK_DB, else $XDG_DATA_HOME/agtrack/agtrack.db, else ~/.local/share/agtrack/agtrack.db)"},
@@ -48,6 +55,7 @@ func noteVerbs(noun, refHelp string, taggable bool) []*argp.Command {
 			Flags: []argp.Flag{
 				{Long: "--at", Metavar: "WHEN", Help: "backfill: when it was written"},
 				{Long: "--kind", Choices: []string{"note", "decision", "handoff", "blocker", "question"}, Help: "note (default), decision, handoff, blocker or question"},
+				saidByFlag, saidQuoteFlag,
 			}},
 		{Name: "notes", Help: "notes on a " + noun, Run: withNoun(noun, noteLs),
 			Args: []argp.Arg{{Name: "ref", Help: refHelp}},
@@ -169,7 +177,8 @@ func Tree() *argp.Command {
 				Flags: append([]argp.Flag{{Long: "--parent", Metavar: "REF", Help: "only subprojects of REF"}, {Long: "--top", Kind: argp.Bool, Help: "top level projects only"},
 					{Long: "--archived", Kind: argp.Bool}, {Long: "--all-contexts", Kind: argp.Bool}}, listFlags()...)},
 			{Name: "show", Help: "project detail", Run: Handler(projectShow), Args: []argp.Arg{{Name: "ref"}}},
-			{Name: "use", Help: "pin a project so later commands can omit --project", Run: Handler(projectUse), Args: []argp.Arg{{Name: "ref"}}},
+			{Name: "use", Help: "pin a project for this session so later commands outside a linked repo can omit --project", Run: Handler(projectUse), Args: []argp.Arg{{Name: "ref"}},
+				Flags: []argp.Flag{{Long: "--sticky", Kind: argp.Bool, Help: "pin it for the actor across sessions, not just this session"}}},
 			{Name: "set", Help: "rename, retitle, archive or move", Run: Handler(projectSet), Args: []argp.Arg{{Name: "ref"}},
 				Flags: append(setFlags(), argp.Flag{Long: "--move", Metavar: "DEST", Help: "move it, with its subprojects and everything in them: CONTEXT makes it top-level there, CONTEXT/PROJECT a subproject of PROJECT"})},
 			{Name: "merge", Help: "fold a project into another: its tasks, specs, repos, notes, worklog, rules and lessons move, then it is deleted", Run: Handler(projectMerge),
@@ -213,6 +222,7 @@ func Tree() *argp.Command {
 				{Long: "--ready", Kind: argp.Bool, Help: "only tasks with no unmet blocker"},
 				{Long: "--blocked", Kind: argp.Bool, Help: "only tasks waiting on an unmet blocker"},
 				{Long: "--missing-artifact", Choices: []string{"branch", "pr"}, Help: "only tasks with no branch artifact / no linked PR"},
+				{Long: "--spec", Metavar: "SPEC[#SECTION]", Help: "only tasks linked to this spec, or to this section (including subtree links on its ancestors)"},
 			}, listFlags()...)},
 		{Name: "show", Help: "one task with its steps, notes and PRs (-x adds history)", Run: Handler(taskShow), Args: []argp.Arg{{Name: "ref"}}},
 	}
@@ -247,8 +257,13 @@ func Tree() *argp.Command {
 			Flags: []argp.Flag{{Long: "--on", Kind: argp.Append, Metavar: "TASK"}, {Long: "--kind", Choices: []string{"blocks", "relates", "duplicates"}}}},
 		&argp.Command{Name: "deps", Help: "what a task waits on and what waits on it", Run: Handler(taskDeps), Args: []argp.Arg{{Name: "ref"}}, Flags: listFlags()},
 		&argp.Command{Name: "artifact", Help: "record a branch, commit, file, url, run or worktree on a task", Run: Handler(taskArtifact),
-			Args:  []argp.Arg{{Name: "ref"}, {Name: "kind", NArgs: "?", Choices: []string{"branch", "commit", "file", "url", "run", "worktree", "ls", "rm"}}, {Name: "value", NArgs: "?"}},
-			Flags: []argp.Flag{{Long: "--label"}}},
+			Args: []argp.Arg{{Name: "ref"}, {Name: "kind", NArgs: "?", Choices: []string{"branch", "commit", "file", "url", "run", "worktree", "no-pr", "ls", "rm"}}, {Name: "value", NArgs: "?"}},
+			Flags: []argp.Flag{{Long: "--label"},
+				{Long: "--branch", Kind: argp.Append, Metavar: "NAME", Help: "same as `task artifact ID branch NAME`; repeatable, combinable"},
+				{Long: "--commit", Kind: argp.Append, Metavar: "SHA"}, {Long: "--file", Kind: argp.Append, Metavar: "PATH"},
+				{Long: "--url", Kind: argp.Append, Metavar: "URL"}, {Long: "--run", Kind: argp.Append, Metavar: "REF"},
+				{Long: "--worktree", Kind: argp.Append, Metavar: "PATH"},
+				{Long: "--pr", Kind: argp.Append, Metavar: "URL", Help: "link a pull request (same as `pr add ID URL`)"}}},
 		&argp.Command{Name: "review-spec", Help: "record a review of a stale spec link", Run: Handler(taskReviewSpec),
 			Args:  []argp.Arg{{Name: "ref"}, {Name: "section"}},
 			Flags: []argp.Flag{{Long: "--verdict", Choices: []string{"still-valid", "needs-work"}, Default: "still-valid"}, {Long: "--reason"}, {Long: "--version", Kind: argp.Int}}},
@@ -296,6 +311,8 @@ func Tree() *argp.Command {
 					{Long: "--url"}, {Long: "--state"}, {Long: "--all-contexts", Kind: argp.Bool}}, listFlags()...)},
 			{Name: "sync", Help: "read each linked PR's state with `gh pr view` (read only) and list open tasks whose PR merged", Run: Handler(prSync),
 				Flags: []argp.Flag{{Long: "--project", Short: "-p", Metavar: "REF"}, {Long: "--all-contexts", Kind: argp.Bool}}},
+			{Name: "none", Help: "record that a task was delivered without a PR on purpose (doctor stops reporting missing_pr)", Run: Handler(prNone),
+				Args: []argp.Arg{{Name: "task"}}, Flags: []argp.Flag{{Long: "--reason", Help: "why there is no PR, e.g. merged locally into develop"}}},
 			{Name: "state", Help: "update a PR state", Run: Handler(prState), Args: []argp.Arg{{Name: "id", Help: "pr record id"}, {Name: "new_state"}}},
 			{Name: "rm", Aliases: []string{"delete"}, Help: "unlink a PR", Run: Handler(prRm), Args: []argp.Arg{{Name: "id"}}},
 		}}
@@ -303,8 +320,8 @@ func Tree() *argp.Command {
 	logCmd := &argp.Command{Name: "log", Aliases: []string{"worklog"}, Help: "the worklog: what happened and when", Run: Handler(logLs), Flags: logFilters(),
 		Subs: []*argp.Command{
 			{Name: "add", Help: "append a free form entry", Run: Handler(logAdd), Args: []argp.Arg{{Name: "body", NArgs: "+"}},
-				Flags: []argp.Flag{{Long: "--task", Short: "-t", Metavar: "ID"}, {Long: "--project", Short: "-p", Metavar: "REF"},
-					{Long: "--at", Metavar: "WHEN", Help: "backfill: when it happened (2026-08-14T09:30, 3d)"}}},
+				Flags: []argp.Flag{{Long: "--task", Short: "-t", Kind: argp.Append, Metavar: "ID", Help: "the task; repeat it (or give 12,13) to log the same entry on several tasks"}, {Long: "--project", Short: "-p", Metavar: "REF"},
+					{Long: "--at", Metavar: "WHEN", Help: "backfill: when it happened (2026-08-14T09:30, 3d)"}, saidByFlag, saidQuoteFlag}},
 			{Name: "ls", Help: "read the worklog", Run: Handler(logLs), Flags: logFilters()},
 			{Name: "list", Help: "read the worklog", Run: Handler(logLs), Flags: logFilters(), Hidden: true},
 		}}
@@ -313,9 +330,11 @@ func Tree() *argp.Command {
 		Subs: []*argp.Command{
 			{Name: "resolve", Help: "resolve a note (with an optional rationale)", Run: Handler(noteResolve), Args: []argp.Arg{{Name: "id"}},
 				Flags: []argp.Flag{{Long: "--note", Help: "why it is resolved"}}},
-			{Name: "reopen", Help: "reopen a resolved note", Run: Handler(noteReopen), Args: []argp.Arg{{Name: "id"}}},
+			{Name: "reopen", Help: "reopen a resolved note", Run: Handler(noteReopen), Args: []argp.Arg{{Name: "id"}},
+				Flags: []argp.Flag{{Long: "--thread", Kind: argp.Bool, Help: "also reopen the replies its resolve closed with it (undo)"}}},
 			{Name: "rm", Aliases: []string{"delete"}, Help: "delete a note", Run: Handler(noteRm), Args: []argp.Arg{{Name: "id"}}},
-			{Name: "reply", Help: "reply to a note thread", Run: Handler(noteReply), Args: []argp.Arg{{Name: "id"}, {Name: "body", NArgs: "+"}}},
+			{Name: "reply", Help: "reply to a note thread", Run: Handler(noteReply), Args: []argp.Arg{{Name: "id"}, {Name: "body", NArgs: "+"}},
+				Flags: []argp.Flag{saidByFlag, saidQuoteFlag}},
 			{Name: "show", Help: "a note with its thread", Run: Handler(noteShow), Args: []argp.Arg{{Name: "id"}}},
 			{Name: "ack", Help: "acknowledge handoffs, blockers or questions (not the same as resolving them)", Run: Handler(noteAck),
 				Args:  []argp.Arg{{Name: "id", NArgs: "+"}},
@@ -334,7 +353,7 @@ func Tree() *argp.Command {
 	config := &argp.Command{Name: "config", Help: "preferences stored in the database", SubRequired: true,
 		Subs: []*argp.Command{
 			{Name: "get", Help: "print a setting", Run: Handler(configGet), Args: []argp.Arg{{Name: "key", NArgs: "?"}}},
-			{Name: "set", Help: "change a setting (known: review.release, actor.strict, actor.required, rules.approvers, next.stale_days, lessons.stale_days, git.auto)", Run: Handler(configSet), Args: []argp.Arg{{Name: "key"}, {Name: "value"}}},
+			{Name: "set", Help: "change a setting (known: review.release, actor.strict, actor.required, rules.approvers, next.stale_days, lessons.stale_days, git.auto, pin.ttl, project.unlinked_repo, spec.require_commit, serve.port)", Run: Handler(configSet), Args: []argp.Arg{{Name: "key"}, {Name: "value"}}},
 		}}
 
 	root := &argp.Command{Name: "agtrack", Help: "Context / project / task / subtask tracker for agents and humans.", Epilog: Epilog, SubRequired: true,
@@ -343,7 +362,11 @@ func Tree() *argp.Command {
 				Flags: append([]argp.Flag{{Long: "--project", Short: "-p", Metavar: "REF"}, {Long: "--all-contexts", Kind: argp.Bool},
 					{Long: "--strict", Kind: argp.Bool, Help: "exit 4 when there are findings"},
 					{Long: "--stale-after", Metavar: "Nd", Help: "idle days before a task is stale (default: next.stale_days)"},
-					{Long: "--claim-quiet", Metavar: "DURATION", Default: "1h", Help: "a live claim quiet for longer than this is stale (default 1h)"}}, listFlags()...)},
+					{Long: "--claim-quiet", Metavar: "DURATION", Default: "1h", Help: "a live claim quiet for longer than this is stale (default 1h)"},
+					{Long: "--fix", Kind: argp.Bool, Help: "apply the suggested command of fixable findings (finished_parent_open, your own unacked_handoff, stale_claim); prints what it would run unless --yes"},
+					{Long: "--kind", Metavar: "K,...", Help: "with --fix: only these finding types"},
+					{Long: "--by", Metavar: "ACTOR", Help: "with --fix: only findings about this actor's work (self = you)"},
+					{Long: "--yes", Kind: argp.Bool, Help: "with --fix: run the commands"}}, listFlags()...)},
 			{Name: "next", Help: "what is in progress, with its open steps", Run: Handler(cmdNext),
 				Flags: []argp.Flag{{Long: "--project", Short: "-p", Metavar: "REF"}, {Long: "--todo", Kind: argp.Bool, Help: "include todo tasks"},
 					{Long: "--limit", Short: "-n", Kind: argp.PositiveInt}, {Long: "--all-contexts", Kind: argp.Bool},
@@ -372,12 +395,13 @@ func Tree() *argp.Command {
 					{Long: "--stale", Metavar: "DURATION", Default: "15m", Help: "with --until stale: how long a claim holder may stay quiet"},
 					{Long: "--all-contexts", Kind: argp.Bool}}},
 			{Name: "serve", Help: "browse and edit the store in a browser (127.0.0.1 only)", Run: Handler(cmdServe),
-				Flags: []argp.Flag{{Long: "--port", Kind: argp.Int, Default: 0, Help: "port (default: random)"},
+				Flags: []argp.Flag{{Long: "--port", Kind: argp.Int, Default: -1, Help: "port (default: config serve.port, 7787; 0 = random)"},
 					{Long: "--idle", Metavar: "DURATION", Default: "2h", Help: "exit after this long without requests; 0 = never"},
 					{Long: "--open", Kind: argp.Bool, Help: "open the page in a browser"},
 					{Long: "--as", Metavar: "NAME", Default: "human", Help: "actor for edits made in the browser (default human; must differ from yours)"},
 					{Long: "--new", Kind: argp.Bool, Help: "start another server even if one is running"},
-					{Long: "--restart", Kind: argp.Bool, Help: "stop the running server and start a fresh one"}}},
+					{Long: "--restart", Kind: argp.Bool, Help: "stop the running server and start a fresh one"},
+					{Long: "--rotate-token", Kind: argp.Bool, Help: "replace the saved token (old links stop working) and restart a running server"}}},
 			{Name: "dump", Help: "human-readable export of a whole context (yaml by default); not a backup format", Run: Handler(cmdDump), Flags: []argp.Flag{{Long: "--all-contexts", Kind: argp.Bool}}},
 			{Name: "info", Help: "database path, version and row counts", Run: Handler(cmdInfo),
 				Flags: []argp.Flag{{Long: "--usage", Kind: argp.Bool, Help: "event counts per actor and per command family, plus events with no actor"},

@@ -140,7 +140,18 @@ func (s *Store) claimTask(taskID int64, ttl time.Duration, steal, doable bool) (
 			}
 			res.Stolen = holder
 		}
-		res.Renewed = live && holder == s.Actor
+		// The same actor in another session is another agent at work: its
+		// live claim is taken over only with --steal, like anyone else's.
+		if live && holder == s.Actor && !steal && s.Session != "" && t.Str("claim_session") != "" && t.Str("claim_session") != s.Session {
+			e := errs.Conflict("task #%d is claimed by %s in another session (%s); pass --steal if that session is gone", taskID, holder, t.Str("claim_session"))
+			e.Token = "claimed"
+			e.Extra = map[string]any{"claimed_by": holder, "claim_session": t.Str("claim_session")}
+			fail(e)
+		}
+		if live && holder == s.Actor && t.Str("claim_session") != s.Session && steal {
+			res.Stolen = holder + " (session " + t.Str("claim_session") + ")"
+		}
+		res.Renewed = live && holder == s.Actor && res.Stolen == ""
 		var expires any
 		if ttl > 0 {
 			expires = refs.ToUTCISO(now.Add(ttl))
@@ -155,6 +166,7 @@ func (s *Store) claimTask(taskID int64, ttl time.Duration, steal, doable bool) (
 			detail += " (from " + res.Stolen + ")"
 		}
 		s.event("task", taskID, "claim", detail, taskID, t.Int("project_id"), "")
+		s.ackOwnHandoffs(taskID)
 		res.Task = s.getTaskID(taskID, "", true)
 	})
 	return res, nil
@@ -266,7 +278,7 @@ FROM task_deps d JOIN tasks t ON t.id = d.task_id WHERE d.depends_on_id = ? ORDE
 // --- artifacts (design §6.2) --------------------------------------------------------------------
 
 // ArtifactKinds are the artifact kinds.
-var ArtifactKinds = []string{"branch", "commit", "file", "url", "run", "worktree"}
+var ArtifactKinds = []string{"branch", "commit", "file", "url", "run", "worktree", "no-pr"}
 
 // AddArtifact records a branch/commit/file/... on a task (idempotent on
 // task+kind+value; a new label updates it).

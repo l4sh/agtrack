@@ -22,16 +22,22 @@ http://127.0.0.1:<port>/s/<spec>?t=<token>
 ```
 
 - Page and SSE requests carry the token as `?t=<token>`.
-- API requests carry it in the `X-Agtrack-Token` header (the page reads it from its own URL
-  once, then strips it with `history.replaceState`).
+- API requests carry it in the `X-Agtrack-Token` header, read from the page's own URL.
+- The token stays in the address bar: a reload, a bookmark or the browser's history open the
+  page again. There is no cookie (browsers would send it to every service on 127.0.0.1,
+  whatever the port), and one is never accepted.
+- A page request without the token (the bare address typed by hand) gets `403` with a short
+  HTML page saying to open the full link.
+- `GET /api/ping` with `X-Agtrack-Challenge: <16-128 chars>` needs no token and answers
+  `{"proof": base64url(HMAC-SHA256(token, challenge)), "pid": N}`: a client checks that the
+  server on the port holds its token before sending it. The pages do this after the event
+  stream drops and send nothing until it passes (a stopped viewer's port may be taken by
+  another service); `agtrack serve` does it before reusing, stopping or rotating a server.
 - Fonts (Inter, JetBrains Mono; latin subset) are vendored under `/assets/vendor/fonts/`
   with their OFL licences and a `VERSIONS` file of sources and sha256 sums — no external font
   requests (`font-src 'self'`).
 - `style-src` allows inline styles only because Mermaid's SVG output embeds a `<style>`
   block; scripts stay `'self'` only.
-- The first `GET /s/{spec}?t=` sets `agtrack_session=<token>` (HttpOnly, SameSite=Strict,
-  Path=/), so a reload after the page stripped `?t=` still works; page, SSE and API requests
-  accept that cookie as an alternative to `?t=` / the header.
 - Every request: `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, else 403.
 - Every mutating request: `Content-Type: application/json`, else 415.
 - The server exits after an idle timeout (default 30m for `spec serve`, 2h for `agtrack serve`,
@@ -62,7 +68,11 @@ connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-
     "approval": {"id": 50, "by": "alex", "at": "2026-09-29T14:08:11Z",
                  "revision": 6, "note": "ship it"} ,
     "approval_stale": false,
-    "pending_comments": 2
+    "pending_comments": 2,
+    "storage": "file", "superseded_by": null, "retired": null,
+    "uncommitted": false, "git_branch": "main",
+    "revisions": [{"n": 6, "imported_at": "…", "actor": "codex",
+                   "git_branch": "main", "uncommitted": false}]
   },
   "front_matter": {"title": "Authentication v2", "owner": "alex"},
   "sections": [
@@ -107,6 +117,14 @@ connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-
 - Sections of an orphaned pin are not in `sections`; their notes carry `"section": null` and
   `"anchor": "<key>"`, and the page lists them under "Orphaned".
 - `notes` holds every note on the spec's anchors (open and resolved); replies have `parent_id`.
+- `storage` is `file` or `stored` (no file: `source_path` is null; the page shows "stored in
+  agtrack"). `status` is `draft|active|superseded|archived`; a retired spec (`superseded`,
+  `archived`) refuses writes with `409 conflict`, `superseded_by` names its successor's ref
+  (or null), and `retired` is `{"by", "at", "detail"}` from the retirement (null otherwise).
+- `uncommitted` and `git_branch` describe the head revision: imported from a file that
+  differed from HEAD, and the branch checked out then (null when detached or stored).
+  `revisions` lists every revision with the same two fields, oldest first. An approval
+  carries `uncommitted` for the revision it approved.
 
 ## GET /api/spec/{spec}/tasks
 
@@ -154,6 +172,27 @@ revision returns `"from": 0` and no changes.
   section body, raw markdown) is present when the body changed; it is untrusted text and the
   page renders it with `textContent` only. `confidence` appears on fuzzy (`similar`) matches.
 - `approved_revision` is null when the spec has never been approved.
+- Each of `versions` also carries `git_branch` and `uncommitted`.
+
+## GET /api/spec/{spec}/markdown?rev=N&pins=0|1
+
+One revision's markdown as a download (`agtrack spec export`). `rev` defaults to the head;
+`pins=0` drops the `<!-- agtrack:id … -->` lines (default `1`; a stored spec's pins are
+generated from the store). Bad parameters are `400 invalid_argument`, an unknown revision
+`404 not_found`. Authentication as every API call (the token header; the `?t=` query alone is
+refused).
+
+```
+200 OK
+Content-Type: text/markdown; charset=utf-8
+Content-Disposition: attachment; filename="auth-r6.md"
+Cache-Control: no-store
+X-Content-Type-Options: nosniff
+```
+
+The file name is built from the slug (`[a-z0-9-]`, filtered again) and the revision number
+only, never from the title. The page fetches it with the token header and saves it through a
+blob URL.
 
 ## POST /api/spec/{spec}/note
 
@@ -169,6 +208,14 @@ Request — created from a browser selection:
 `kind` ∈ `note|question|decision|blocker|build-note`. `quote`, `prefix`, `suffix`,
 `parent_id` optional. A reply (`parent_id` set) inherits its parent's section.
 
+`scope` ∈ `quote|section|subtree|range|spec` (optional) and `span` (the path slug of a
+range's last section) widen what a comment covers. When `scope` is absent it is inferred:
+`range` when `span` is set, `spec` when `section` is empty, `quote` when `quote` is set,
+else `section`. A quote on a `section`, `subtree` or `spec` comment, a range that runs
+backwards and a range of one section are `400`. A range pins both ends, and its quote is
+capped at 4 KiB (first and last 2 KiB joined by `…`). The note object carries `scope`, `span`,
+`span_anchor` and `orphaned` (a range is orphaned when either end is).
+
 Response `201`:
 
 ```json
@@ -182,6 +229,11 @@ Response `201`:
 
 Request `{"note": "optional rationale"}` → `200 {"note": {…}}`.
 Resolving an already-resolved note is a no-op returning the note.
+
+## POST /api/spec/{spec}/note/{id}/reopen
+
+Request `{}` → `200 {"note": {…}}`. Reopens the note and the replies its resolve cascaded
+to (the viewer's Undo). Same authentication and `application/json` rule as every POST.
 
 ## POST /api/spec/{spec}/release
 
@@ -249,9 +301,11 @@ removed). Only when the request fails (a server that predates the endpoint) does
 fall back to SIGTERM, and only while `GET /api/ping` still returns the recorded pid.
 
 prints `serving agtrack at http://127.0.0.1:<port>/?t=<token>`. The session rules above are
-unchanged: the first `GET /?t=` sets the `agtrack_session` cookie, API calls carry the
-`X-Agtrack-Token` header or the cookie, the `Host` check, CSP and 127.0.0.1-only bind apply,
-and every `POST` must be `application/json` (else `415`).
+unchanged: pages carry `?t=`, API calls the `X-Agtrack-Token` header, no cookie; the `Host`
+check, CSP and 127.0.0.1-only bind apply, and every `POST` must be `application/json` (else
+`415`). Unlike `spec serve`, the recorded `agtrack serve` listens on a fixed port (`config
+serve.port`, default 7787) with a token saved in `<db>.serve.token` (mode 0600), so its link
+survives restarts; `agtrack serve --rotate-token` replaces the token.
 
 ### Pages
 
@@ -380,7 +434,7 @@ structured errors (`not_found`, `invalid_argument`, `conflict`, …), plus `forb
   NAME` (default `human`), through a second store on the same connection — never as the
   `--actor`/`AGTRACK_ACTOR` of the agent running the server, which would hide them from its
   `--actor-not self` watch. Both refuse to start when `--as` equals the serving actor.
-- browse mode: every `/api/browse/` call needs the token header or the session cookie;
+- browse mode: every `/api/browse/` call needs the token header (there is no cookie);
   every write is a JSON `POST` built into a CLI verb from typed fields only (user text is
   passed as `--flag=value` or after `--`, never where it could parse as a flag); stored text
   is rendered with `textContent` and only `http(s)` URLs become links.

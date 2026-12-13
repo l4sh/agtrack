@@ -80,7 +80,7 @@ func (p *Parser) Describe(path []string) *Schema {
 			}
 			out.Args = append(out.Args, ArgSchema{Name: a.dest, NArgs: n, Choices: nonNil(a.choices), Help: a.arg.Help})
 		case actFlag:
-			if a.suppress && !root {
+			if (a.suppress && !root) || a.flag.Hidden {
 				continue
 			}
 			f := a.flag

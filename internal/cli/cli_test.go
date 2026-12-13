@@ -30,6 +30,9 @@ func newEnv(t *testing.T) *env {
 	oldProbe := gitProbe
 	gitProbe = func() gitInfo { return gitInfo{} }
 	t.Cleanup(func() { gitProbe = oldProbe })
+	oldRepo := cwdRepoProbe
+	cwdRepoProbe = func() string { return "" }
+	t.Cleanup(func() { cwdRepoProbe = oldRepo })
 	for _, k := range sessionEnv {
 		t.Setenv(k, "") // a harness session must not leak into test output
 	}

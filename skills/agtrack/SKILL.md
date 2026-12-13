@@ -82,10 +82,15 @@ agtrack resume --since <cursor>                # only what changed since: events
   (its `branch`/`worktree` artifacts). Switch, or confirm with the human, before editing.
   `agtrack task verify-context 12` exits 4 on a mismatch, for hooks.
 
-Project resolution, in order: `-p` → your pinned project (per actor) → the project linked
-to the cwd's git `origin` → **error**. Unqualified writes never guess; `-c <context>` is
-honoured over a pin from elsewhere. `-p .` fails when two projects link the same remote
-- use the explicit ref.
+Project resolution, in order: `-p` → the project linked to the cwd's git `origin` → your
+pin for this session → your actor-wide pin (`project use --sticky`) → **error**. The repo
+you stand in always wins over a pin: a disagreeing pin prints `note: pinned project …
+ignored`, and a create that fell back to a pin prints `→ filed in acme/shop (session pin)` on
+stderr - read it. Agent pins expire after `config pin.ttl` (12h); from a repo no project
+links, a pinned write warns (`config set project.unlinked_repo refuse` refuses it).
+`resume` and `info` name the source (`project_source`: flag, cwd, session-pin, actor-pin,
+pin). `-c <context>` is honoured over a pin from elsewhere; `-p .` fails when two projects
+link the same remote - use the explicit ref.
 
 **One thing at a time.** If `resume` shows a task in progress, continue it or ask the
 human which to drop; do not start a second.
@@ -126,8 +131,13 @@ agtrack task done "$id" --note "merged behind a flag"   # releases the claim
   `task snooze 97 --until 3d|2026-10-20 --note why` (hidden from `next`; `next --parked`
   lists them; `task unsnooze 97`). `doctor [--strict]` sweeps everything at once (stale tasks
   and claims, unacked handoffs, actor drift, missing PRs, stale lessons, proposed rules), each
-  finding with a `suggested` command; `info --usage --since 30d` shows whether the tool is used.
+  finding with a `suggested` command; `doctor --fix [--kind K,..] [--by self]` prints the
+  fixable ones (finished tasks, your own unacked handoffs, stale claims) and `--yes` runs
+  them; `info --usage --since 30d` shows whether the tool is used.
   Claiming a task with an unacknowledged handoff hints `note ack <id>`.
+- **Delivered without a PR on purpose** (merged locally): `pr none 12 --reason "merged
+  into develop"` or `task done 12 --evidence merged:SHA`; `doctor` then stops reporting
+  `missing_pr` (it also skips a commit already on a base branch of the task's worktree).
 - **Status verbs are idempotent**: repeating `task done 12 --note x` writes nothing, not
   even a second note. **Multi-ref verbs are atomic**: `task done 4 999` writes nothing if
   999 is bad.
@@ -136,7 +146,7 @@ agtrack task done "$id" --note "merged behind a flag"   # releases the claim
   first result and writes nothing; the same key with different input is refused
   (`request_key_reused`). Other verbs reject `--idem`.
 - **Claims are advisory**: they expire, never block a write, and tell `resume`, `next`,
-  `task ls` who is on what. `--steal` takes over a live claim; ask first if it is not yours
+  `task ls` who is on what. Your own live claim from another session needs `--steal`. `--steal` takes over a live claim; ask first if it is not yours
   to take. An expired holder may still be editing files - a claim cannot fence a worktree.
 - **Dependencies:** `task block 14 --on 12`; `next` and `task ls --ready` skip blocked work.
   Blocked-ness is not a status.
@@ -147,6 +157,14 @@ agtrack task done "$id" --note "merged behind a flag"   # releases the claim
 - **Pick up a handoff by acknowledging it**: after `resume`, `note ack 7 [--note "on it"]`
   on each handoff, blocker or question you take on. It is idempotent and not a resolve
   (the final close stays `note resolve`). `notes --unacked` lists the ones nobody has taken.
+  Your own handoffs are acked for you when you claim or start the task in a later session;
+  a new handoff of yours resolves your earlier ones on the task (`superseded by note N`);
+  `task done` resolves the task's agent handoffs and names the notes it leaves open.
+- **Relay what the human said in chat** with their words, never as your own:
+  `task note 12 --kind decision --said-by <human> --quote "ship it friday" "release date agreed"`
+  (also on `log add`, `note reply`). It shows as `<human> (relayed by <you>): "…"`.
+- **One note on several tasks:** `task note 12,13,14 "merged into the feature branch"`;
+  `log add -t 12 -t 13 "…"`. All or none.
 - **Hand off and finish in one write**: `task note 12 --kind handoff --close 12.3 "..."`
   (a step of that task, or the task itself). To pass a whole task on:
   `task transfer 12 --to codex --note "why"` releases your claim, claims it for them and
@@ -159,7 +177,8 @@ agtrack task done "$id" --note "merged behind a flag"   # releases the claim
   of your working state (64 KiB max). `resume` prints the latest `next` line and its age;
   `task checkpoint 12 --show [--n 3]` prints the body, `--history` lists versions.
   Checkpoint before you stop, before a context compaction, and at each milestone.
-- **Artifacts** record where the work lives: `task artifact 12 branch feat/oauth`,
+- **Artifacts** record where the work lives: `task artifact 12 branch feat/oauth` (or
+  `task artifact 12 --branch feat/oauth --commit abc123`),
   `task artifact 12 file auth/tokens.ts --label "grace window"`. Store content that
   resumption needs, not paths under `/tmp`. Inside a git checkout, `task start`/`claim`,
   `sub start` (when it pulls the task in) and `next --claim` record the `branch` and
@@ -214,6 +233,23 @@ Sections are addressed by **path slug** from the heading tree (`## Tokens` → `
 is `tokens__rotation`); duplicate headings under different parents get different slugs,
 and leading numbers are dropped. The first note or task link on a section **pins** it
 with one `<!-- agtrack:id key -->` line above the heading, so the address survives renames.
+
+- **No commit needed:** `spec add`/`sync` import the working copy; a revision that differs
+  from HEAD is marked `(uncommitted)` (the project may require commits with `config set
+  spec.require_commit true`). Commit the spec anyway when the repo's rules say so.
+- **Stored specs** have no file: `spec add --stored <slug> -p P --from draft.md|-`, `spec sync
+  <slug> --from FILE|-`. `spec export <spec> [--rev N] [-o FILE]` prints or writes any revision.
+- **Lifecycle:** `spec mv <spec> <new path> [--repo-root D] [-p P]` after moving a file or
+  repo; `spec relocate --from-root OLD --to-root NEW` after renaming a checkout; `spec retire
+  <spec> --superseded-by <new>` instead of registering a second slug and leaving the old one.
+- **Comment scope:** `spec note auth#a..b "…"` (a range), `spec note auth#a --subtree "…"`,
+  `spec note auth "…"` (the whole spec). `spec check <section>` shows every open note that
+  covers it, including subtree, range and whole-spec notes.
+- **Relay the human's chat decisions:** `spec note … --said-by <human>`, `spec approve <spec>
+  --said-by <human> --quote "their words"`. These are only for what they actually said; a
+  relayed approval is always shown as relayed.
+- **Another branch's revision:** `spec link <spec>@N#<section> <task>` links a section only
+  revision N has.
 
 **Reviewing a spec with a human** (serve, comments, replies, approval) has its own
 procedure and several traps: read [references/spec-review.md](references/spec-review.md)

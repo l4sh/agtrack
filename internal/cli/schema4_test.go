@@ -101,6 +101,7 @@ func TestCheckResolvesCwdProject(t *testing.T) {
 	git(t, repo, "init", "-q")
 	git(t, repo, "remote", "add", "origin", "https://github.com/acme/shop.git")
 	t.Chdir(repo)
+	cwdRepoProbe = cwdRepo // this test reads the real checkout
 
 	for _, args := range [][]string{{"check", "pr"}, {"-c", "w", "check", "pr"}} {
 		_, _, code := e.run(args...)

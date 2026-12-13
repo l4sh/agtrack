@@ -340,6 +340,9 @@ func (c *Ctx) mutated(text string, obj any) error {
 
 // --- shared resolution -------------------------------------------------------------
 
+// cwdRepoProbe is replaced by tests.
+var cwdRepoProbe = cwdRepo
+
 // cwdRepo is the origin remote of the repository containing the cwd.
 func cwdRepo() string {
 	for _, args := range [][]string{

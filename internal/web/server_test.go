@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 type fake struct {
 	mu       sync.Mutex
 	notes    []store.SpecNoteInput
+	reopened []int64 // ReopenNoteThread calls
 	events   []*row.Row
 	diffs    [][2]int // SpecDiff calls (from, to)
 	head     int64    // head revision; default 4
@@ -26,6 +28,7 @@ type fake struct {
 	// emptyAbove: SpecDiff from a revision above this reports no changes
 	// (pin-only revisions); 0 = never.
 	emptyAbove int
+	exportSlug string // SpecExport's slug; default "auth"
 }
 
 func (f *fake) SpecModel(id int64) (*row.Row, error) {
@@ -67,6 +70,10 @@ func (f *fake) SpecAddNote(id int64, in store.SpecNoteInput) (*row.Row, string, 
 	return row.Of("id", int64(len(f.notes)), "body", in.Body), "grace-policy", true, nil
 }
 func (f *fake) SpecRelease(id int64) (int, int64, error) { return 0, 1, nil }
+func (f *fake) SpecApproveRevision(id, rev int64, note string, bn []string) (*row.Row, []*row.Row, error) {
+	return f.SpecApprove(id, note, bn)
+}
+
 func (f *fake) SpecApprove(id int64, note string, bn []string) (*row.Row, []*row.Row, error) {
 	return row.Of("id", int64(9), "note", note), nil, nil
 }
@@ -82,7 +89,31 @@ func (f *fake) SpecEventsAfter(id, after int64, limit int) ([]*row.Row, error) {
 	return out, nil
 }
 func (f *fake) SpecNoteBelongs(id, nid int64) (bool, error) { return nid == 1, nil }
+func (f *fake) SpecExport(id int64, rev int, pins bool) (string, int64, []byte, error) {
+	if rev > 9 {
+		return "", 0, nil, errs.NotFound("spec", "auth", "no such revision: auth@%d", rev)
+	}
+	n := int64(rev)
+	if n == 0 {
+		n = 4
+	}
+	slug := "auth"
+	if f.exportSlug != "" {
+		slug = f.exportSlug
+	}
+	body := "<!-- agtrack:id grace-policy -->\n# Auth\n"
+	if !pins {
+		body = "# Auth\n"
+	}
+	return slug, n, []byte(body), nil
+}
 func (f *fake) ResolveNote(id int64, r string, reopen bool) (*row.Row, bool, error) {
+	return row.Of("id", id), true, nil
+}
+func (f *fake) ReopenNoteThread(id int64) (*row.Row, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reopened = append(f.reopened, id)
 	return row.Of("id", id), true, nil
 }
 
@@ -341,7 +372,7 @@ func TestShutdownEndpoint(t *testing.T) {
 	// The cookie alone is not enough either.
 	req, _ := http.NewRequest("POST", sd, strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/json")
-	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "tok"})
+	addLegacyCookies(req, "tok")
 	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 403 {
 		t.Errorf("cookie-only shutdown: %v %v", resp, err)
 	} else {
@@ -422,40 +453,74 @@ func TestDiffDefaults(t *testing.T) {
 	}
 }
 
-func TestSessionCookieSurvivesReload(t *testing.T) {
+// The token stays in the address: every load of the tokened link works (a
+// reload is the same request), no cookie is set, and a cookie, which
+// browsers also send to other services on 127.0.0.1, opens nothing.
+func TestTokenStaysInAddress(t *testing.T) {
 	base, _, cancel, _ := start(t, time.Hour)
 	defer cancel()
-	resp, err := http.Get(base + "/s/auth?t=tok")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	var cookie *http.Cookie
-	for _, c := range resp.Cookies() {
-		if c.Name == "agtrack_session" {
-			cookie = c
+	for i := 0; i < 2; i++ {
+		resp, err := http.Get(base + "/s/auth?t=tok")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("session cookie missing or weak: %+v", cookie)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || resp.Header.Get("Set-Cookie") != "" {
+			t.Fatalf("load %d: %d, Set-Cookie %q", i, resp.StatusCode, resp.Header.Get("Set-Cookie"))
+		}
 	}
 	for _, u := range []string{base + "/s/auth", base + "/api/spec/orbiter:api%2Fauth"} {
 		req, _ := http.NewRequest("GET", u, nil)
-		req.AddCookie(cookie)
+		addLegacyCookies(req, "tok")
 		r, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
+		body, _ := io.ReadAll(r.Body)
 		r.Body.Close()
-		if r.StatusCode != 200 {
-			t.Fatalf("%s with cookie: %d", u, r.StatusCode)
+		if r.StatusCode != 403 {
+			t.Fatalf("%s with a cookie: %d", u, r.StatusCode)
+		}
+		if strings.HasPrefix(u, base+"/s/") && (!strings.Contains(string(body), "needs its full link") || !strings.HasPrefix(r.Header.Get("Content-Type"), "text/html")) {
+			t.Errorf("bare page: %q %s", r.Header.Get("Content-Type"), body)
 		}
 	}
-	req, _ := http.NewRequest("GET", base+"/s/auth", nil)
-	req.AddCookie(&http.Cookie{Name: "agtrack_session", Value: "wrong"})
-	r, _ := http.DefaultClient.Do(req)
-	r.Body.Close()
-	if r.StatusCode != 403 {
-		t.Fatalf("wrong cookie accepted: %d", r.StatusCode)
+}
+
+// addLegacyCookies sends the session cookies older builds set, under both
+// names they used (plain, then suffixed with the port), with the real token.
+func addLegacyCookies(req *http.Request, token string) {
+	req.AddCookie(&http.Cookie{Name: "agtrack_session", Value: token})
+	if _, port, err := net.SplitHostPort(req.URL.Host); err == nil {
+		req.AddCookie(&http.Cookie{Name: "agtrack_session_" + port, Value: token})
+	}
+}
+
+// GET /api/ping with a challenge proves the server holds the token without
+// needing or revealing it; a bad challenge is refused.
+func TestPingChallenge(t *testing.T) {
+	base, _, cancel, _ := start(t, time.Hour)
+	defer cancel()
+	nonce := "0123456789abcdef-nonce"
+	req, _ := http.NewRequest("GET", base+"/api/ping", nil)
+	req.Header.Set(ChallengeHeader, nonce)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"proof":"`+Proof("tok", nonce)+`"`) || strings.Contains(string(body), "tok\"") {
+		t.Fatalf("challenge: %d %s", resp.StatusCode, body)
+	}
+	if Proof("tok", nonce) == Proof("other", nonce) || Proof("tok", nonce) == Proof("tok", nonce+"x") {
+		t.Fatal("proof does not depend on token and nonce")
+	}
+	req, _ = http.NewRequest("GET", base+"/api/ping", nil)
+	req.Header.Set(ChallengeHeader, "short")
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 400 {
+		t.Fatalf("short challenge: %v %v", resp, err)
+	} else {
+		resp.Body.Close()
 	}
 }

@@ -28,15 +28,30 @@ func cmdServe(c *Ctx) error {
 	if err != nil {
 		return err
 	}
+	// Settle the port before anything is stopped or rotated.
+	port := c.Int("port")
+	if port < -1 || port > 65535 {
+		return errs.Usage("--port: expected 0 (random) to 65535, got %d", port)
+	}
+	if c.Bool("new") && c.Bool("rotate_token") {
+		return errs.Usage("--rotate-token replaces the recorded server's token; drop --new")
+	}
+	fixed := false
+	if port < 0 {
+		if port, err = c.servePort(); err != nil {
+			return err
+		}
+		fixed = port != 0
+	}
 	path := serveRecordPath(c.DBPath)
 	register := true
 	if rec := liveServeRecord(path); rec != nil && !c.Bool("new") {
 		switch {
-		case c.Bool("restart"):
+		case c.Bool("restart"), c.Bool("rotate_token"):
 			if err := stopServer(rec); err != nil {
 				return err
 			}
-			os.Remove(path)
+			removeServeRecord(path, *rec)
 		case rec.As == o.Viewer:
 			link := rec.base() + "/?t=" + rec.Token
 			fmt.Fprintf(c.Out, "agtrack serve is already running at %s\n", link)
@@ -57,21 +72,58 @@ func cmdServe(c *Ctx) error {
 	} else if rec != nil {
 		register = false
 	}
+	// The recorded server keeps the saved token and the fixed port
+	// (serve.port), so its printed link, and the browser's history of it,
+	// outlive a restart. A server started beside it gets a one-off token
+	// (rotation must not leave it accepting the old one) and, unless
+	// --port, a random port.
+	var tok string
+	if register {
+		if tok, err = serveToken(c.DBPath, c.Bool("rotate_token")); err != nil {
+			return err
+		}
+	} else {
+		if tok, err = web.NewToken(); err != nil {
+			return err
+		}
+		if c.Int("port") < 0 {
+			port, fixed = 0, false
+		}
+	}
+	o.Token = tok
+	o.Addr = fmt.Sprintf("127.0.0.1:%d", port)
 	if register {
 		pid := os.Getpid()
 		o.Build = buildID()
-		var mine string // this server's token: the record is ours only while it holds it
+		var mine serveRecord // the record is ours only while it is this one
 		o.OnListen = func(port int, token string) error {
-			mine = token
-			return writeServeRecord(path, &serveRecord{PID: pid, Port: port, Token: token, As: o.Viewer,
-				Build: o.Build, DB: db.ResolvePath(c.DBPath), Root: o.RepoRoot, StartedAt: time.Now().UTC().Format(time.RFC3339)})
+			mine = serveRecord{PID: pid, Port: port, Token: token, As: o.Viewer,
+				Build: o.Build, DB: db.ResolvePath(c.DBPath), Root: o.RepoRoot, StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+			return writeServeRecord(path, &mine)
 		}
 		// Deferred for a normal return (idle timeout); the exit hook covers
 		// Ctrl+C and SIGTERM, where main exits without unwinding.
-		defer func() { removeServeRecord(path, pid, mine) }()
-		AtExit(func() { removeServeRecord(path, pid, mine) })
+		defer func() { removeServeRecord(path, mine) }()
+		AtExit(func() { removeServeRecord(path, mine) })
 	}
-	return web.Serve(context.Background(), o)
+	err = web.Serve(context.Background(), o)
+	if err != nil && fixed && strings.Contains(err.Error(), "cannot listen") {
+		return errs.New("%v (the port is serve.port: pass --port N, or `agtrack config set serve.port N`; 0 = random)", err)
+	}
+	return err
+}
+
+// servePort is config serve.port: the port `agtrack serve` listens on, fixed
+// so its address can be typed or bookmarked; 0 picks a random one.
+func (c *Ctx) servePort() (int, error) {
+	v, ok, err := c.S.GetMeta("config:serve.port")
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		v = configKeys["serve.port"].def
+	}
+	return strconv.Atoi(v)
 }
 
 // browseOptions builds the `agtrack serve` session. -c picks the context the
@@ -97,7 +149,7 @@ func (c *Ctx) browseOptions() (web.Options, error) {
 	}
 	b := &browser{db: c.S.DB, as: as, cwdRepo: c.S.CwdRepo, start: start}
 	return web.Options{Mode: web.ModeBrowse, Store: ws, Browse: b, Context: start,
-		Addr: fmt.Sprintf("127.0.0.1:%d", c.Int("port")), Idle: idle, IdleNever: idle == 0, Out: c.Out,
+		Idle: idle, IdleNever: idle == 0, Out: c.Out,
 		Open: c.Bool("open"), RepoRoot: cwdRoot(), Viewer: as}, nil
 }
 
@@ -900,7 +952,8 @@ func (b *browser) Write(req web.BrowseRequest) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return b.exec("note", "reopen", "--", id)
+		// The browse app's Undo: reopen the replies the resolve cascaded to.
+		return b.exec("note", "reopen", "--thread", "--", id)
 	case "note.ack":
 		id, err := b.taskID(ref)
 		if err != nil {

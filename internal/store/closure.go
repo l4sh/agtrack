@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -122,7 +123,7 @@ func HumanAge(d time.Duration) string {
 // --- evidence (A4) -----------------------------------------------------------------
 
 // EvidenceKinds are the accepted `--evidence KIND:VALUE` kinds.
-var EvidenceKinds = []string{"commit", "branch", "pr", "test", "file", "url", "note"}
+var EvidenceKinds = []string{"commit", "branch", "pr", "test", "file", "url", "note", "merged"}
 
 // Evidence is one KIND:VALUE pair.
 type Evidence struct{ Kind, Value string }
@@ -193,8 +194,59 @@ func (s *Store) LastCloseEvidence(taskID int64) (out []*row.Row, err error) {
 // HasBranchNoPR reports whether a task has a branch artifact and no PR.
 func (s *Store) HasBranchNoPR(taskID int64) (yes bool, err error) {
 	defer guard(&err)
-	return s.count("SELECT COUNT(*) FROM artifacts WHERE task_id = ? AND kind = 'branch'", taskID) > 0 &&
-		s.count("SELECT COUNT(*) FROM pull_requests WHERE task_id = ?", taskID) == 0, nil
+	if s.count("SELECT COUNT(*) FROM artifacts WHERE task_id = ? AND kind = 'branch'", taskID) == 0 ||
+		s.count("SELECT COUNT(*) FROM pull_requests WHERE task_id = ?", taskID) > 0 {
+		return false, nil
+	}
+	// Delivered without a PR on purpose: `pr none` or merged evidence.
+	if s.count("SELECT COUNT(*) FROM artifacts WHERE task_id = ? AND kind = 'no-pr'", taskID) > 0 ||
+		s.count("SELECT COUNT(*) FROM task_evidence WHERE task_id = ? AND kind = 'merged'", taskID) > 0 {
+		return false, nil
+	}
+	return !s.mergedByAncestry(taskID), nil
+}
+
+// mergedByAncestry reports whether one of the task's commit artifacts is
+// already on a base branch of the task's recorded worktree (checked only
+// while that worktree still exists): work merged locally, without a PR.
+func (s *Store) mergedByAncestry(taskID int64) bool {
+	var commits, worktrees []string
+	for _, a := range s.q("SELECT kind, value FROM artifacts WHERE task_id = ? AND kind IN ('commit','worktree') ORDER BY id", taskID) {
+		if a.Str("kind") == "commit" {
+			commits = append(commits, a.Str("value"))
+		} else {
+			worktrees = append(worktrees, a.Str("value"))
+		}
+	}
+	for _, wt := range worktrees {
+		if st, err := os.Stat(wt); err != nil || !st.IsDir() {
+			continue
+		}
+		var bases []string
+		// Fully qualified branch refs only: a tag named like a base branch
+		// is not one.
+		for _, b := range BaseBranches(wt) {
+			for _, ref := range []string{"refs/heads/" + b, "refs/remotes/origin/" + b} {
+				if _, ok := GitQuick(wt, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); ok {
+					bases = append(bases, ref)
+				}
+			}
+		}
+		for _, c := range commits {
+			// Resolve the stored value to a commit id first: it is never
+			// passed to git as anything but an object name.
+			sha, ok := GitQuick(wt, "rev-parse", "--verify", "--quiet", "--end-of-options", c+"^{commit}")
+			if !ok || sha == "" {
+				continue
+			}
+			for _, b := range bases {
+				if _, ok := GitQuick(wt, "merge-base", "--is-ancestor", sha, b); ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // --- parked tasks (A5) -------------------------------------------------------------
@@ -233,4 +285,13 @@ func (s *Store) UnsnoozeTask(taskID int64) (r *row.Row, changed bool, err error)
 		r = s.getTaskID(taskID, "", true)
 	})
 	return r, changed, nil
+}
+
+// TaskLastActor is the actor of the task's latest attributed event, or "".
+func (s *Store) TaskLastActor(taskID int64) (actor string, err error) {
+	defer guard(&err)
+	if r := s.one("SELECT actor FROM events WHERE task_id = ? AND actor IS NOT NULL ORDER BY id DESC LIMIT 1", taskID); r != nil {
+		return r.Str("actor"), nil
+	}
+	return "", nil
 }

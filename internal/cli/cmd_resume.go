@@ -60,6 +60,7 @@ func resumeSectionNames() []string {
 // and are always present; the rest are kept from earlier releases.
 var resumeOutput = []argp.OutputKey{
 	{Key: "project", Help: "project path (always present)"},
+	{Key: "project_source", Help: "where the project came from: flag, task, cwd (the cwd repo), session-pin, actor-pin or pin (the human's global pin)"},
 	{Key: "current_task", Help: "the task resumed: id, status, title, claim (claim_mine is false for this actor's claim from another session); null when none is in progress"},
 	{Key: "next_step", Help: "first in-progress step, else first todo step; null when none"},
 	{Key: "checkpoint", Help: "latest checkpoint: n, next, age, actor, session; body only with --complete or --section checkpoint; null when none"},
@@ -161,25 +162,18 @@ func parseSections(c *Ctx) (map[string]bool, error) {
 func resumeProject(c *Ctx) (*row.Row, string, error) {
 	if c.Has("project") {
 		p, err := c.resolveProject(c.Str("project"), true)
-		return p, "flag", err
+		return p, store.SourceFlag, err
 	}
-	if remote := c.S.CwdRepo(); remote != "" {
-		matches, err := c.S.FindProjectsByRepo(remote)
-		if err != nil {
-			return nil, "", err
-		}
-		if len(matches) == 1 {
-			return matches[0], "cwd", nil
-		}
-	}
-	p, err := c.S.CurrentProject()
+	// The same resolver as an unqualified write: what resume reports is
+	// where `task add` files.
+	p, source, err := c.S.ResolveDefaultProject(false)
 	if err != nil {
 		return nil, "", err
 	}
 	if p == nil {
 		return nil, "", errs.New("resume needs a project: run inside a linked repo, pass -p, or `agtrack project use <ref>`")
 	}
-	return p, "pin", nil
+	return p, source, nil
 }
 
 // resumeTarget resolves the project and task (nil when none is in
@@ -254,7 +248,13 @@ func buildResume(c *Ctx, complete bool, sections map[string]bool) (*row.Row, err
 		tflag = fmt.Sprintf(" -t %d", taskID)
 	}
 	// Key order is the documented order: stable keys, then the earlier ones.
-	packet := row.Of("project", path, "repos", repos, "resolved_by", how,
+	// resolved_by keeps its earlier values (pin, cwd, flag, task); the
+	// detailed source is project_source.
+	resolvedBy := how
+	if how == store.SourceSessionPin || how == store.SourceActorPin {
+		resolvedBy = store.SourcePin
+	}
+	packet := row.Of("project", path, "project_source", how, "repos", repos, "resolved_by", resolvedBy,
 		"current_task", nil, "next_step", nil, "checkpoint", nil, "context_mismatch", nil,
 		"unacked_handoffs", []*row.Row{}, "open_notes", []*row.Row{}, "rules", []*row.Row{}, "lessons", []*row.Row{},
 		"claims", []*row.Row{}, "artifacts", []*row.Row{}, "prs", []*row.Row{}, "evidence", []*row.Row{}, "stale", nil,
@@ -882,9 +882,17 @@ func omittedLines(p *row.Row) []string {
 	return out
 }
 
+// sourceLabels name a project's source in plain output; an explicit -p or
+// -t needs no label.
+var sourceLabels = map[string]string{store.SourceCwd: "cwd repo", store.SourceSessionPin: "session pin",
+	store.SourceActorPin: "actor pin", store.SourcePin: "pin"}
+
 func printResume(c *Ctx, p *row.Row) {
 	pr := resumePrinter{c}
 	proj := p.Str("project")
+	if label := sourceLabels[p.Str("project_source")]; label != "" {
+		proj += " (" + label + ")"
+	}
 	if repos, _ := p.Get("repos").([]string); len(repos) > 0 {
 		proj += "   repo " + strings.Join(repos, ",")
 	}
@@ -920,7 +928,7 @@ func printResume(c *Ctx, p *row.Row) {
 			pr.line("checkpt", checkpointLine(cp))
 		}
 		if s := p.Get("stale"); s != nil {
-			pr.line("stale", fmt.Sprint(s))
+			pr.line("stale", staleLine(s))
 		}
 		var lines []string
 		for _, s := range rows(p.Get("steps")) {
@@ -1040,7 +1048,7 @@ func printSections(c *Ctx, p *row.Row) {
 			pr.block("lessons", lessonLines(p))
 		case "stale":
 			if v != nil {
-				pr.line("stale", fmt.Sprint(v))
+				pr.line("stale", staleLine(v))
 			}
 		default:
 			var lines []string
@@ -1136,4 +1144,25 @@ func render0(v any) string {
 		return "-"
 	}
 	return fmt.Sprint(v)
+}
+
+// staleLine renders resume's stale value (a row from TaskStaleness) for plain
+// and table output: "idle>7d (age 23d, last event 2026-11-16, 0 open steps)".
+func staleLine(v any) string {
+	st, ok := v.(*row.Row)
+	if !ok {
+		return fmt.Sprint(v)
+	}
+	var parts []string
+	if a := st.Str("age"); a != "" {
+		parts = append(parts, "age "+a)
+	}
+	if last := st.Str("last_event"); last != "" {
+		if len(last) >= 10 {
+			last = last[:10]
+		}
+		parts = append(parts, "last event "+last)
+	}
+	parts = append(parts, plural(st.Int("open_steps"), "open step", "open steps"))
+	return st.Str("stale_reason") + " (" + strings.Join(parts, ", ") + ")"
 }

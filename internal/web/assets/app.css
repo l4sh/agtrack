@@ -2458,3 +2458,204 @@ mark.hl.is-flash {
     display: none !important;
   }
 }
+
+/* ---------------------------------------------------------------------------------- */
+/* Comment scopes, one-step resolve, keyboard (app.js; palette and help in kbd.css)   */
+/* ---------------------------------------------------------------------------------- */
+
+.btn-quiet {
+  border-color: var(--line);
+  box-shadow: none;
+  color: var(--text-muted);
+}
+.btn-quiet kbd {
+  margin-left: 2px;
+}
+@media (max-width: 1440px) {
+  #btn-palette .label {
+    display: none;
+  }
+}
+@media (max-width: 1100px) {
+  #btn-palette kbd {
+    display: none;
+  }
+}
+
+/* Columns hidden with o / t on wide screens (drawers below 1280px have their own rules). */
+.app:not(.drawers).outline-hidden .outline,
+.app:not(.drawers).rail-hidden .rail {
+  display: none;
+}
+
+.sheet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 10px;
+  font-size: 12.5px;
+}
+.sheet-actions .link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sheet-actions svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.retired-banner {
+  margin: 8px 0 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--amber-line);
+  border-radius: var(--radius);
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  font-size: 13px;
+}
+.retired-banner a {
+  color: var(--indigo-ink);
+  font-weight: 600;
+}
+
+/* the keyboard focus ring on a section (j / k) */
+.section:focus {
+  outline: none;
+}
+.section.is-kbd-focus {
+  box-shadow: -10px 0 0 -6px var(--indigo);
+}
+.section.is-kbd-focus:focus-visible {
+  outline: 2px solid var(--indigo);
+  outline-offset: 6px;
+}
+
+.section-comment {
+  min-width: 26px;
+  height: 26px;
+  opacity: 0.55;
+}
+.section-comment svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+.section:hover .section-comment,
+.section.is-kbd-focus .section-comment,
+.section-comment:focus-visible {
+  opacity: 1;
+}
+.section-aside {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* gutter mark: section, subtree and range comments covering a section */
+.scope-gutter {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: -14px;
+  width: 3px;
+  border-radius: 2px;
+  background: #f59e0b;
+  opacity: 0.75;
+}
+.scope-gutter.tone-note {
+  background: var(--indigo);
+}
+.section.depth-1 > .scope-gutter,
+.section.depth-2 > .scope-gutter,
+.section.depth-3 > .scope-gutter {
+  left: -8px;
+}
+
+/* scope chips in the comment dialog: a radio group */
+.scope-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.scope-chip {
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scope-chip:hover {
+  border-color: var(--indigo-line);
+}
+.scope-chip.is-active {
+  border-color: var(--indigo);
+  background: var(--indigo-soft);
+  color: var(--indigo-ink);
+}
+
+/* thread cards */
+.card-section .scope-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: var(--radius-badge);
+  background: var(--indigo-soft);
+  color: var(--indigo-ink);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.card-section.is-spec {
+  color: var(--indigo-ink);
+  font-weight: 600;
+}
+.note-card.is-spec-scope {
+  border-left: 3px solid var(--indigo);
+}
+.note-card.is-collapsed {
+  padding-top: 10px;
+  padding-bottom: 10px;
+  gap: 6px;
+}
+.note-body.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  color: var(--text-muted);
+}
+.note-card.is-collapsed .card-foot {
+  padding-top: 6px;
+}
+.resolve-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-left: auto;
+}
+.resolve-note-btn {
+  font-size: 11.5px;
+}
+.card-foot .resolved-state + .link-btn {
+  margin-left: 8px;
+}
+
+/* a keyboard selection in progress */
+.kbd-selecting .doc ::selection {
+  background: #c7d2fe;
+}

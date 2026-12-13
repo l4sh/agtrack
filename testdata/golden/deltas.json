@@ -22,8 +22,8 @@
  "log_worklog#7": "D12: structured output drops derived duplicates (created, updated, started, closed, mark, path, context, when, date, recorded)",
  "overview_commands#11": "yaml: scalars that would re-type (timestamps, numbers, ' #') are quoted; still valid YAML with the same keys (spec \u00a74.2)",
  "overview_commands#13": "yaml: scalars that would re-type (timestamps, numbers, ' #') are quoted; still valid YAML with the same keys (spec \u00a74.2)",
- "overview_commands#14": "v2: version 2.x and schema v3",
- "overview_commands#15": "v2: version 2.x and schema v3",
+ "overview_commands#14": "v2: version 2.x and schema v5; v5: info names the project source",
+ "overview_commands#15": "v2: version 2.x and schema v5; v5: info names the project source",
  "overview_commands#17": "D8: repo links keep their host (host/owner/name)",
  "overview_commands#6": "D12: structured output drops derived duplicates (created, updated, started, closed, mark, path, context, when, date, recorded); A2: next rows gain age, last_event, open_steps, stale_reason",
  "overview_commands#9": "D12: structured output drops derived duplicates (created, updated, started, closed, mark, path, context, when, date, recorded)",
@@ -64,5 +64,7 @@
  "subtask_status_and_cascade#13": "E3/A1: closing a task's last open step prints 'all steps closed' and a next-action hint",
  "subtask_status_and_cascade#8": "E3/A1: closing a task's last open step prints 'all steps closed' and a next-action hint",
  "tag_overview#8": "D12: nested collections drop their own derived duplicates",
- "task_lifecycle#19": "D12: structured output drops derived duplicates (created, updated, started, closed, mark, path, context, when, date, recorded)"
+ "task_lifecycle#19": "D12: structured output drops derived duplicates (created, updated, started, closed, mark, path, context, when, date, recorded)",
+ "idempotent_status_note_reappend#2": "v5: a create that fell back to an agent pin says where it filed",
+ "log_worklog#2": "v5: a create that fell back to an agent pin says where it filed"
 }

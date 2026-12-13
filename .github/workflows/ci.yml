@@ -15,8 +15,10 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
       - name: vet
@@ -29,16 +31,19 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: scripts/build-release.sh ci
 
-  # The diagram window's browser checks (-tags devui) in headless Chromium
-  # through Playwright. A separate job, so `test` stays fast.
+  # The viewers' browser checks (-tags devui: diagram windows, split view,
+  # keyboard and palette in the spec viewer and in `agtrack serve`) in
+  # headless Chromium through Playwright. A separate job, so `test` stays fast.
   browser:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
       - name: install playwright
@@ -46,9 +51,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pw"
           cd "$RUNNER_TEMP/pw"
           npm init -y >/dev/null
-          npm install --no-audit --no-fund playwright
+          npm install --no-audit --no-fund --ignore-scripts playwright@1.64.1   # exact: CI never runs whatever npm serves today
           npx playwright install --with-deps chromium
-      - name: diagram window browser checks
+      - name: viewer browser checks
         env:
           AGTRACK_PW_DIR: ${{ runner.temp }}/pw
-        run: go test -tags devui -run TestDiagramWindowBrowser -count=1 -v ./internal/web
+        run: go test -tags devui -run 'Browser$' -count=1 -v ./internal/web

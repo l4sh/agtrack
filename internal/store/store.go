@@ -31,7 +31,23 @@ type Store struct {
 	// CwdRepo returns the origin remote of the cwd repository, or "". The CLI
 	// injects it; tests stub it.
 	CwdRepo func() string
+	// SaidBy and SaidQuote mark this invocation's writes as relaying what a
+	// human said in chat (--said-by NAME --quote "exact words"): stamped on
+	// every note and event it writes.
+	SaidBy, SaidQuote string
+	// Notices are one-line warnings for stderr (a pin ignored or expired,
+	// a write from an unlinked repo); the CLI prints them after the command.
+	Notices []string
+	// pinUsed is the pin source the last resolution fell back to, if any.
+	pinUsed, pinPath string
+	// writtenNotes are the note ids this invocation created.
+	writtenNotes []int64
 }
+
+// PinUsed reports which pin (session-pin, actor-pin, pin) a write's default
+// project came from in this invocation, and that project's path; "" when the
+// write did not fall back to a pin.
+func (s *Store) PinUsed() (source, path string) { return s.pinUsed, s.pinPath }
 
 // New wraps an open database.
 func New(d *db.DB, actor string) *Store {
@@ -184,9 +200,9 @@ func (s *Store) event(targetType string, targetID int64, action string, detail a
 	}
 	id := s.insert(
 		"INSERT INTO events (at, recorded_at, actor, target_type, target_id,"+
-			" action, detail, task_id, project_id, uid, session) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+			" action, detail, task_id, project_id, uid, session, said_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
 		at, now, nullable(s.Actor), targetType, targetID, action, detail,
-		nullableID(taskID), nullableID(projectID), NewUID(), nullable(s.Session))
+		nullableID(taskID), nullableID(projectID), NewUID(), nullable(s.Session), nullable(s.SaidBy))
 	// Claim liveness (C3): any write by the holder refreshes last_seen, and a
 	// claim with no session yet (a transfer) adopts the holder's first one.
 	if taskID > 0 && s.Actor != "" {

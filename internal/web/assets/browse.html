@@ -7,6 +7,7 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/assets/base.css">
 <link rel="stylesheet" href="/assets/browse.css">
+<link rel="stylesheet" href="/assets/kbd.css">
 </head>
 <body>
 <div id="app" class="b-app" aria-busy="true">
@@ -24,13 +25,19 @@
       <a href="#/lessons" data-nav="lessons">Lessons</a>
     </nav>
     <span class="b-spacer"></span>
+    <button id="btn-palette" type="button" class="b-btn b-btn-sm b-kbd-btn" title="Command palette (Ctrl+K)" aria-label="Command palette">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.3-4.3M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14z"/></svg>
+      <span class="b-hide-sm">Search</span>
+      <kbd class="b-hide-sm">Ctrl K</kbd>
+    </button>
+    <button id="btn-help" type="button" class="b-btn b-btn-sm b-kbd-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
     <a id="proposed" class="b-badge" href="#/rules?scope=proposed" hidden></a>
     <span id="viewer" class="b-viewer" title="Your edits are recorded as this actor"></span>
     <span id="conn" class="b-conn" data-state="connecting" role="status" aria-live="polite">connecting</span>
   </header>
 
   <p id="stopped" class="b-stopped" hidden>
-    The server has stopped. Run <code>agtrack serve</code> again and open its new link.
+    The server has stopped. This page reconnects when it is back: run <code>agtrack serve</code> again.
   </p>
 
   <main id="view" class="b-main" tabindex="-1"></main>

@@ -7,7 +7,11 @@
 //   - The capability token lives in memory only; it is stripped from the address bar on load
 //     and sent as a header, never re-embedded in the DOM or in request bodies.
 
+import { createPalette, createHelp, pushModal, popModal, modalOpen, singleKeysOn, isTyping, MOD } from "./kbd.js";
+import { pageToken, withToken as addToken, proveServer } from "./conn.js";
+
 const SSE_DEBOUNCE_MS = 300;
+const UNDO_MS = 8000;
 const LOG_PAGE = 50;
 const LOG_MAX = 1000; // the server refuses a larger limit
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -21,17 +25,15 @@ const STATUS_LABEL = { todo: "todo", "in-progress": "in progress", done: "done",
 const STATUS_MARK = { todo: "[ ]", "in-progress": "[~]", done: "[x]", cancelled: "[-]" };
 
 // ---------------------------------------------------------------------------
-// Boot: take the token from the URL, then strip it.
+// Boot: take the token from the URL. It stays there, so a reload, a
+// bookmark or the browser's history open the app again; there is no cookie.
 // ---------------------------------------------------------------------------
 
 function bootSession() {
-  const params = new URLSearchParams(location.search);
-  const token = params.get("t") || "";
-  params.delete("t");
-  const qs = params.toString();
-  history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
-  return { token };
+  return { token: pageToken() };
 }
+
+const withToken = (path) => addToken(path, session.token);
 
 const session = bootSession();
 
@@ -49,8 +51,8 @@ class ApiError extends Error {
 }
 
 async function api(path, opts = {}) {
-  // After a reload the token is gone from the URL; the session cookie set on the
-  // first load authenticates instead.
+  // After a lost connection the token goes out again only once the server proved it holds it.
+  if (state.stopped) throw new ApiError("disconnected", "The server is not reachable; this page reconnects when it is back.", null, 0);
   const headers = session.token ? { "X-Agtrack-Token": session.token } : {};
   // A read made by a live refresh (or the liveness probe) is not the human's
   // activity: the server leaves its idle clock alone for it.
@@ -199,13 +201,29 @@ function when(ts) {
 }
 
 let toastTimer = null;
-function showToast(message, isError) {
+/** showToast(message, isError, action?) — action {label, run} adds a button (Undo) for 8 s. */
+function showToast(message, isError, action) {
   const t = document.getElementById("toast");
-  t.textContent = message;
+  t.textContent = "";
+  t.appendChild(h("span", null, message));
+  if (action) {
+    t.appendChild(
+      h("button", {
+        type: "button",
+        class: "toast-action",
+        on: {
+          click: () => {
+            t.hidden = true;
+            action.run();
+          },
+        },
+      }, action.label)
+    );
+  }
   t.classList.toggle("is-error", !!isError);
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), 4000);
+  toastTimer = setTimeout(() => (t.hidden = true), action ? UNDO_MS : 4000);
 }
 
 function copyRef(text) {
@@ -243,6 +261,8 @@ const state = {
   renderSeq: 0,
   refreshSeq: -1, // the renderSeq of the latest live (event-triggered) refresh
   stopped: false,
+  lastProject: "", // the project last shown (g t / g s go back to it)
+  lastContext: "",
 };
 
 const isMine = (actor) => !!state.viewer && actor === state.viewer;
@@ -298,7 +318,7 @@ const projPath = (path) => String(path).split("/").map(enc).join("/");
 const hrefCtx = (name) => "#/c/" + enc(name);
 const hrefProject = (path, tab) => "#/p/" + projPath(path) + (tab ? "?tab=" + tab : "");
 const hrefTask = (id) => "#/t/" + enc(id);
-const hrefSpec = (qref, slug) => "/s/" + enc(qref) + (slug ? "#" + enc(slug) : "");
+const hrefSpec = (qref, slug) => withToken("/s/" + enc(qref) + (slug ? "#" + enc(slug) : ""));
 
 function taskLink(id, title) {
   return h("a", { class: "b-ref", href: hrefTask(id) }, "#" + id, title ? h("span", { class: "b-ref-title" }, " " + title) : null);
@@ -392,8 +412,10 @@ function send(path, body, okText, form) {
 
 function closeDialog() {
   const d = document.getElementById("dialog");
+  if (d.hidden) return;
   d.hidden = true;
   d.textContent = "";
+  popModal(d);
   if (state.pending) render({ keepScroll: true });
 }
 
@@ -415,6 +437,12 @@ function openDialog(o) {
       h("button", { type: "submit", class: "b-btn " + (o.danger ? "b-btn-danger" : "b-btn-primary") }, o.confirm || "OK")
     )
   );
+  form.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  });
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     busy(form, async () => {
@@ -430,6 +458,7 @@ function openDialog(o) {
   d.textContent = "";
   d.appendChild(form);
   d.hidden = false;
+  pushModal(d, { onEscape: closeDialog });
   const first = form.querySelector("textarea, input, select") || form.querySelector("button[type=submit]");
   if (first) first.focus();
 }
@@ -566,7 +595,8 @@ async function render(opts = {}) {
     }
   }
   window.scrollTo(0, scroll);
-  if (!opts.keepScroll && !focus) view.focus({ preventScroll: true });
+  // A dialog or the palette opened while this view loaded keeps the focus.
+  if (!opts.keepScroll && !focus && !modalOpen()) view.focus({ preventScroll: true });
   refreshBadge();
 }
 
@@ -669,6 +699,7 @@ async function viewContext(route) {
   if (!state.viewer) await loadHome();
   const data = await get("contexts/" + enc(route.ctx));
   const c = data.context;
+  state.lastContext = c.name;
   const showArchived = route.q.get("archived") === "1";
   const projects = data.projects || [];
   const byParent = new Map();
@@ -768,6 +799,7 @@ async function viewProject(route) {
   if (!state.viewer) await loadHome();
   const data = await get("projects/" + enc(route.path));
   const p = data.project;
+  state.lastProject = data.path;
   const tab = route.q.get("tab") || "tasks";
   const tabs = h(
     "div",
@@ -962,6 +994,7 @@ async function viewTask(route) {
   if (!state.viewer) await loadHome();
   const data = await get("tasks/" + enc(route.id));
   const t = data.task;
+  if (data.project_path) state.lastProject = data.project_path;
   const id = t.id;
   const base = "tasks/" + id;
   const titleNode = h("h1", { class: "b-task-title" }, t.title);
@@ -1447,13 +1480,17 @@ function noteItem(n, opts, isRoot, rootKind) {
     if (!actionable && !resolved) {
       // a record: nothing to resolve
     } else if (resolved) actions.appendChild(h("button", { type: "button", class: "b-link-btn", on: { click: () => send("notes/" + n.id + "/reopen", {}, "Note reopened") } }, "Reopen"));
-    else
+    else {
+      // One step: resolve now, Undo in the toast for 8 seconds; "with note…" asks why.
+      actions.appendChild(h("button", { type: "button", class: "b-link-btn", title: "Resolve now; Undo stays available for 8 seconds", on: { click: () => resolveNote(n.id) } }, "Resolve"));
       actions.appendChild(
         h(
           "button",
           {
             type: "button",
-            class: "b-link-btn",
+            class: "b-link-btn b-link-quiet",
+            "aria-label": "Resolve with note…",
+            title: "Resolve with a note saying why",
             on: {
               click: () =>
                 openDialog({
@@ -1462,14 +1499,16 @@ function noteItem(n, opts, isRoot, rootKind) {
                   fields: [field("Rationale (optional)", h("textarea", { name: "rationale", rows: 3 }))],
                   confirm: "Resolve",
                   onSubmit: async (form) => {
-                    await write("notes/" + n.id + "/resolve", { rationale: form.elements.rationale.value.trim() }, "Note resolved");
+                    await write("notes/" + n.id + "/resolve", { rationale: form.elements.rationale.value.trim() }, null);
+                    undoToast(n.id);
                   },
                 }),
             },
           },
-          "Resolve…"
+          "with note…"
         )
       );
+    }
   }
   const ackable = isRoot && ACK_KINDS.includes(n.kind);
   if (ackable && !n.acknowledged_at && !resolved && !opts.readOnly)
@@ -1514,6 +1553,16 @@ function noteItem(n, opts, isRoot, rootKind) {
     n.resolution ? h("p", { class: "b-note-resolution" }, "Rationale: ", linkify(n.resolution)) : null,
     actions
   );
+}
+
+/** resolveNote resolves a note or handoff at once; the toast offers Undo (reopen). */
+async function resolveNote(id) {
+  const res = await send("notes/" + id + "/resolve", {}, null);
+  if (res !== null) undoToast(id);
+}
+
+function undoToast(id) {
+  showToast("Note resolved.", false, { label: "Undo", run: () => send("notes/" + id + "/reopen", {}, "Resolve undone.") });
 }
 
 function replyForm(thread, n, restoring) {
@@ -1695,26 +1744,32 @@ function connectEvents() {
     state.sseTimer = setTimeout(() => render({ keepScroll: true }), SSE_DEBOUNCE_MS);
   });
   es.addEventListener("error", () => {
+    // Never let EventSource retry on its own: it would resend the token to whatever
+    // answers on this port, and a stopped viewer's port may now be another service's.
+    es.close();
     if (state.stopped) return;
     setConn("reconnecting");
     clearTimeout(probeTimer);
-    // EventSource retries on its own. If the server itself is gone (idle timeout),
-    // say so instead of spinning forever.
-    probeTimer = setTimeout(probe, 2500);
+    probeTimer = setTimeout(probe, 1000);
   });
 }
 
+// probe checks, without the token, that our server is back; until then nothing is sent.
 async function probe() {
-  try {
-    await api("/api/browse/contexts", { refresh: true });
-  } catch (err) {
-    if (err.status === 0 || err.status === 403) {
-      state.stopped = true;
-      if (state.es) state.es.close();
-      setConn("stopped");
-      document.getElementById("stopped").hidden = false;
+  const ok = await proveServer(session.token);
+  if (ok) {
+    if (state.stopped) {
+      state.stopped = false;
+      document.getElementById("stopped").hidden = true;
+      render({ keepScroll: true });
     }
+    connectEvents();
+    return;
   }
+  state.stopped = true;
+  setConn("stopped");
+  document.getElementById("stopped").hidden = false;
+  probeTimer = setTimeout(probe, 5000);
 }
 
 // ---------------------------------------------------------------------------
@@ -2202,6 +2257,231 @@ function lessonDialog(scope, ref) {
     },
   });
 }
+
+// ---------------------------------------------------------------------------
+// Keyboard: rows (j k Enter), g-chords, help (?), command palette (Ctrl/Cmd+K)
+// ---------------------------------------------------------------------------
+
+// The list rows j and k move through, on every view.
+const ROW_SEL = ".b-ctx, .b-tree-row, .b-table tbody tr, .b-thread, .b-step, .b-rule, .b-lesson, .b-event";
+
+function viewRows() {
+  return Array.from(document.getElementById("view").querySelectorAll(ROW_SEL)).filter((r) => r.getClientRects().length > 0);
+}
+
+function moveRow(delta) {
+  const rows = viewRows();
+  if (!rows.length) return;
+  const a = document.activeElement;
+  const i = rows.findIndex((r) => r === a || r.contains(a));
+  const r = rows[i < 0 ? (delta > 0 ? 0 : rows.length - 1) : Math.min(Math.max(i + delta, 0), rows.length - 1)];
+  if (r.tagName !== "A" && !r.hasAttribute("tabindex")) r.tabIndex = -1;
+  r.focus({ preventScroll: true });
+  r.scrollIntoView({ block: "nearest" });
+}
+
+/** Enter on a focused row opens what its first link points at. */
+function openRow(r) {
+  const link = r.matches("a[href]") ? null : r.querySelector("a[href]");
+  if (link) link.click();
+}
+
+const go = (href) => {
+  if (href.startsWith("#")) location.hash = href;
+  else location.href = href;
+};
+const contextOf = (path) => String(path || "").split("/")[0];
+const goContext = () => go(state.lastContext || state.lastProject || state.start ? hrefCtx(state.lastContext || contextOf(state.lastProject) || state.start) : "#/");
+const goTasks = () => (state.lastProject ? go(hrefProject(state.lastProject)) : goContext());
+const goSpecs = () => (state.lastProject ? go(hrefProject(state.lastProject, "specs")) : goContext());
+const goNotes = () => go("#/notes");
+const goRules = () => go("#/rules");
+
+// g followed by a letter jumps.
+const G_KEYS = { p: goContext, t: goTasks, s: goSpecs, n: goNotes, r: goRules };
+
+const help = createHelp({
+  groups: [
+    {
+      title: "Lists",
+      keys: [
+        [["j"], "next row"],
+        [["k"], "previous row"],
+        [["Enter"], "open the row"],
+      ],
+    },
+    {
+      title: "Go to",
+      keys: [
+        [["g", "p"], "projects (the current context)"],
+        [["g", "t"], "tasks (the current project)"],
+        [["g", "s"], "specs (the current project)"],
+        [["g", "n"], "open notes"],
+        [["g", "r"], "rules"],
+      ],
+    },
+    {
+      title: "Everywhere",
+      keys: [
+        [[MOD, "K"], "command palette: tasks, projects, specs, notes, rules"],
+        [[MOD, "Enter"], "submit the dialog"],
+        [["?"], "this help"],
+        [["Esc"], "close the dialog or drawer"],
+      ],
+    },
+  ],
+});
+
+const palette = createPalette({
+  placeholder: "Search tasks, projects, specs, notes and rules…",
+  docLabel: "specs, notes",
+  workLabel: "tasks, projects",
+  load: (more) => {
+    loadPaletteData(more);
+    return browseCommands();
+  },
+  // "#123" (or "123" after a prefix) goes straight to task 123.
+  dynamic: (text) => {
+    const m = /^[>#@]?\s*#?(\d+)\s*$/.exec(text);
+    return m ? [{ id: "goto-task", kind: "task", group: "any", label: "Go to task #" + m[1], match: m[1], run: () => go(hrefTask(m[1])) }] : [];
+  },
+  onError: (err) => showToast(err.message || String(err), true),
+});
+
+function browseCommands() {
+  const cmd = (id, label, key, run) => ({ id: "cmd:" + id, kind: "command", group: "command", label, key, run });
+  return [
+    cmd("projects", "Go to projects", "g p", goContext),
+    cmd("tasks", "Go to tasks", "g t", goTasks),
+    cmd("specs", "Go to specs", "g s", goSpecs),
+    cmd("notes", "Go to open notes", "g n", goNotes),
+    cmd("rules", "Go to rules", "g r", goRules),
+    cmd("contexts", "Go to all contexts", null, () => go("#/")),
+    cmd("log", "Go to the worklog", null, () => go("#/log")),
+    cmd("lessons", "Go to lessons", null, () => go("#/lessons")),
+    cmd("help", "Show keyboard help", "?", () => help.open()),
+  ];
+}
+
+/** Palette data from the browse API, merged in as each list arrives. */
+async function loadPaletteData(more) {
+  const first = (s) => String(s || "").split("\n")[0].slice(0, 140);
+  try {
+    if (!state.contexts.length) await loadHome();
+    const ctxs = state.contexts.filter((c) => !c.archived);
+    const details = await Promise.all(ctxs.map((c) => get("contexts/" + enc(c.name)).catch(() => null)));
+    const out = [];
+    const projects = [];
+    details.forEach((d, i) => {
+      if (!d) return;
+      const c = ctxs[i].name;
+      out.push({ id: "ctx:" + c, kind: "context", group: "work", label: c, detail: ctxs[i].title || "", run: () => go(hrefCtx(c)) });
+      for (const p of d.projects || []) {
+        if (p.archived) continue;
+        const path = c + "/" + p.ref;
+        projects.push({ path, open: p.open || 0 });
+        out.push({ id: "proj:" + path, kind: "project", group: "work", label: path, detail: p.title || "", run: () => go(hrefProject(path)) });
+      }
+      for (const s of d.specs || []) {
+        out.push({ id: "spec:" + s.qualified_ref, kind: "spec", group: "doc", label: s.title || s.slug, detail: s.qualified_ref, match: s.slug, run: () => go(hrefSpec(s.qualified_ref)) });
+      }
+    });
+    more(out);
+    // Open tasks of the projects that have any (capped: the palette is not a report).
+    const withOpen = projects.filter((p) => p.open > 0).slice(0, 40);
+    const lists = await Promise.all(withOpen.map((p) => get("projects/" + enc(p.path) + "/tasks?status=open&direct=1").catch(() => null)));
+    const tasks = [];
+    lists.forEach((l, i) => {
+      for (const t of (l && l.tasks) || []) {
+        tasks.push({ id: "task:" + t.id, kind: "task", group: "work", label: "#" + t.id + " " + t.title, detail: withOpen[i].path + " · " + (STATUS_LABEL[t.status] || t.status), match: String(t.id), run: () => go(hrefTask(t.id)) });
+      }
+    });
+    more(tasks);
+    const notes = await get("notes").catch(() => []);
+    more(
+      (Array.isArray(notes) ? notes : []).map((n) => ({
+        id: "note:" + n.id,
+        kind: "note",
+        group: "doc",
+        label: first(n.body),
+        detail: `${n.kind} by ${n.actor || "?"}` + (n.task_id ? ` · #${n.task_id}` : n.project ? " · " + n.project : ""),
+        run: () => go(n.spec ? hrefSpec(n.spec) : n.task_id ? hrefTask(n.task_id) : n.project ? hrefProject(n.project, "notes") : "#/notes"),
+      }))
+    );
+    const ruleSets = [get("rules?scope=global").catch(() => null)];
+    if (state.lastProject) ruleSets.push(get("rules?scope=project&ref=" + enc(state.lastProject)).catch(() => null));
+    const rules = [];
+    for (const rs of await Promise.all(ruleSets)) {
+      for (const r of (rs && rs.rules) || []) {
+        if (r.status !== "active" && r.status !== "proposed") continue;
+        const scope = r.scope_type === "global" || !r.scope ? "global" : r.scope;
+        rules.push({
+          id: "rule:" + r.id,
+          kind: "rule",
+          group: "doc",
+          label: first(r.text || r.rule),
+          detail: `${r.kind}${r.verb ? " " + r.verb : ""} · ${scope}`,
+          run: () => go(r.scope_type === "project" ? "#/rules?scope=project&ref=" + enc(r.scope) : "#/rules"),
+        });
+      }
+    }
+    more(rules);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+const btnPalette = document.getElementById("btn-palette");
+if (btnPalette) {
+  btnPalette.addEventListener("click", () => palette.open());
+  const k = btnPalette.querySelector("kbd");
+  if (k) k.textContent = MOD + " K";
+  btnPalette.title = `Command palette (${MOD}+K)`;
+}
+const btnHelp = document.getElementById("btn-help");
+if (btnHelp) btnHelp.addEventListener("click", () => help.open());
+
+let gAt = 0; // when g was pressed: the next letter within 1.5 s is a jump
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
+    e.preventDefault();
+    palette.toggle();
+    return;
+  }
+  if (modalOpen() || isTyping() || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!singleKeysOn()) return;
+  if (gAt && Date.now() - gAt < 1500) {
+    gAt = 0;
+    const jump = G_KEYS[e.key];
+    if (jump) {
+      e.preventDefault();
+      jump();
+    }
+    return;
+  }
+  const a = document.activeElement;
+  switch (e.key) {
+    case "g":
+      gAt = Date.now();
+      e.preventDefault();
+      return;
+    case "j":
+    case "k":
+      e.preventDefault();
+      moveRow(e.key === "j" ? 1 : -1);
+      return;
+    case "?":
+      e.preventDefault();
+      help.open();
+      return;
+    case "Enter":
+      if (a && a.matches && a.matches(ROW_SEL) && a.tagName !== "A") {
+        e.preventDefault();
+        openRow(a);
+      }
+      return;
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Boot

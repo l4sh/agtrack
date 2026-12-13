@@ -252,7 +252,9 @@ func TestSpecRenameWithPinKeepsNotes(t *testing.T) {
 	}
 }
 
-func TestSpecSyncRefusesDirtyFile(t *testing.T) {
+// The working copy is imported committed or not (improvements section 2.1);
+// spec.require_commit restores the refusal.
+func TestSpecSyncImportsWorkingCopy(t *testing.T) {
 	e := newSpecEnv(t)
 	e.ok("spec", "add", e.file)
 	if err := os.WriteFile(e.file, []byte(strings.Replace(e.read(), "14 days", "7 days", 1)), 0o644); err != nil {
@@ -261,14 +263,54 @@ func TestSpecSyncRefusesDirtyFile(t *testing.T) {
 	if out := e.ok("spec", "status"); !strings.Contains(out, "drift: file is ahead (uncommitted)") {
 		t.Errorf("status %q", out)
 	}
-	e.fails(4, "spec", "sync", "auth")
+	e.ok("config", "set", "spec.require_commit", "true")
+	if errOut := e.fails(4, "spec", "sync", "auth"); !strings.Contains(errOut, "spec.require_commit") {
+		t.Errorf("refusal %q", errOut)
+	}
 	dry := e.ok("spec", "sync", "auth", "--dry-run")
 	if !strings.Contains(dry, "dry run: would import v2") {
 		t.Errorf("dry run %q", dry)
 	}
-	if out := e.ok("spec", "sync", "auth", "--force"); !strings.Contains(out, "imported v2") {
+	e.ok("config", "set", "spec.require_commit", "false")
+	out, errOut, code := e.run("spec", "sync", "auth")
+	if code != 0 || !strings.Contains(out, "imported v2") || !strings.Contains(errOut, "v2 is marked uncommitted") {
+		t.Errorf("sync dirty: %d %q %q", code, out, errOut)
+	}
+	if out := e.ok("spec", "status"); !strings.Contains(out, "v2 (uncommitted)  clean") {
+		t.Errorf("status %q", out)
+	}
+	if toc := e.ok("spec", "toc", "auth"); !strings.Contains(strings.SplitN(toc, "\n", 2)[0], "v2 (uncommitted)") {
+		t.Errorf("toc header %q", toc)
+	}
+	m := obj(obj(e.json("spec", "render", "auth"))["spec"])
+	if m["uncommitted"] != true || m["storage"] != "file" || m["superseded_by"] != nil {
+		t.Errorf("model %v", m)
+	}
+	revs := list(m["revisions"])
+	if len(revs) != 2 || obj(revs[0])["uncommitted"] != false || obj(revs[1])["uncommitted"] != true {
+		t.Errorf("revisions %v", revs)
+	}
+	// An uncommitted revision can be approved, and says so; under
+	// require_commit it cannot.
+	e.ok("config", "set", "spec.require_commit", "true")
+	e.fails(4, "spec", "approve", "auth")
+	e.ok("config", "set", "spec.require_commit", "false")
+	e.ok("spec", "approve", "auth")
+	if out := e.ok("spec", "status"); !strings.Contains(out, "approved v2 (uncommitted)") {
+		t.Errorf("status after approval %q", out)
+	}
+	if out := e.ok("spec", "show", "auth"); !strings.Contains(out, "(uncommitted)") {
+		t.Errorf("show %q", out)
+	}
+	// --force is still accepted, hidden, and does nothing.
+	if out := e.ok("spec", "sync", "auth", "--force"); !strings.Contains(out, "unchanged (v2)") {
 		t.Errorf("forced %q", out)
 	}
+	if help := e.ok("spec", "sync", "--help"); strings.Contains(help, "--force") {
+		t.Errorf("--force shown in help: %s", help)
+	}
+	// Committing and syncing again is a no-op (same text): the flag stays on
+	// the revision it was imported as.
 	e.commit()
 	if err := os.Remove(e.file); err != nil {
 		t.Fatal(err)
@@ -564,7 +606,7 @@ func TestSpecWatchStreams(t *testing.T) {
 	if code != 0 || len(lines) < 4 || lines[len(lines)-1] != "TERMINAL approved cursor="+regexp.MustCompile(`\d+`).FindString(lines[len(lines)-1]) {
 		t.Fatalf("watch: %d\n%s", code, out)
 	}
-	for _, want := range []string{"spec-note      -        tokens__rotation: is 60s per-client?", "sessions__idle_timeout: 14d too aggressive", "spec-approved", "revision 2; keep grace window configurable"} {
+	for _, want := range []string{"spec-note      -        tokens__rotation [section]: is 60s per-client?", "sessions__idle_timeout [section]: 14d too aggressive", "spec-approved", "revision 2; keep grace window configurable"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("watch output lacks %q:\n%s", want, out)
 		}
