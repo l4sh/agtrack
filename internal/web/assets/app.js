@@ -2466,7 +2466,7 @@ function openCommentDialog(target, returnTo) {
   activeComment = target;
   activeScope = target.origin;
   renderScopeChips();
-  el.commentKind.value = "question";
+  el.commentKind.value = "decision";
   el.commentBody.value = "";
   el.commentError.hidden = true;
   el.commentDialog.hidden = false;
