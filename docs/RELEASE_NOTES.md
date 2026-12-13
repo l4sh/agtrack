@@ -1,4 +1,4 @@
-Unreleased — schema v5
+agtrack 2.2 — schema v5
 
 - **Upgrade all agents at once.** The first binary of this release that opens the shared
   database migrates it to schema v5, and from then on older binaries refuse it ("schema
