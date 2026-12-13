@@ -276,7 +276,12 @@ func TestSpecMoveRelocateRetire(t *testing.T) {
 		t.Error("doctor did not report spec_missing_file")
 	}
 	out = e.ok("spec", "relocate", "--from-root", e.repo, "--to-root", newRoot)
-	if !strings.Contains(out, "orbiter/auth  "+e.repo+" -> ") || strings.Contains(out, "not found") {
+	// The recorded root has its symlinks resolved (macOS: /var is /private/var).
+	parent, err := filepath.EvalSymlinks(filepath.Dir(e.repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorded := filepath.Join(parent, filepath.Base(e.repo)); !strings.Contains(out, "orbiter/auth  "+recorded+" -> ") || strings.Contains(out, "not found") {
 		t.Errorf("relocate %q", out)
 	}
 	for _, f := range list(e.json("doctor")) {
