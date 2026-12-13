@@ -299,6 +299,21 @@ func (s *Store) specLocation(sp *row.Row) string {
 // SpecRelocate rewrites repo_root for every file spec under fromRoot (a
 // directory that was renamed or moved) to the same place under toRoot, in
 // one transaction.
+// realAncestorPath resolves the symlinks of the longest existing prefix of
+// an absolute path and keeps the rest as given.
+func realAncestorPath(p string) string {
+	rest := ""
+	for dir := p; ; dir = filepath.Dir(dir) {
+		if r, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(r, rest)
+		}
+		if parent := filepath.Dir(dir); parent == dir {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+	}
+}
+
 func (s *Store) SpecRelocate(fromRoot, toRoot string) (out []*row.Row, err error) {
 	defer guard(&err)
 	from, e := filepath.Abs(fromRoot)
@@ -311,8 +326,11 @@ func (s *Store) SpecRelocate(fromRoot, toRoot string) (out []*row.Row, err error
 	}
 	to := realPath(toRoot)
 	froms := []string{from}
-	if r := realPath(from); r != from {
-		froms = append(froms, r) // the old root may still exist, behind a symlink
+	if r := realAncestorPath(from); r != from {
+		// The recorded root has its symlinks resolved (git reports it so),
+		// and the old root is usually gone, so resolve what still exists
+		// of it: /var/x on macOS was recorded as /private/var/x.
+		froms = append(froms, r)
 	}
 	if from == to {
 		fail(errs.Usage("--from-root and --to-root are the same directory"))
